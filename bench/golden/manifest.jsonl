@@ -1,0 +1,8 @@
+{"id":"g01-hello-world","audio":"g01-hello-world.wav","text":"hello world","lang":"en","set":"golden-synthetic","accent":"us","target_lang":"es","translation_ref":"hola mundo","speech":[[0.5,1.14]]}
+{"id":"g02-greeting","audio":"g02-greeting.wav","text":"hello how are you today my friend","lang":"en","set":"golden-synthetic","accent":"uk","target_lang":"es","translation_ref":"hola cómo estás tú hoy mi amigo","speech":[[0.8,3.0]]}
+{"id":"g03-long","audio":"g03-long.wav","text":"thank you for the meeting today we start the work tomorrow in the morning","lang":"en","set":"golden-synthetic","accent":"in","speech":[[0.3,4.46]]}
+{"id":"g04-no-lead","audio":"g04-no-lead.wav","text":"good morning","lang":"en","set":"golden-synthetic","accent":"au","target_lang":"es","translation_ref":"buen día","speech":[[0.0,0.74]]}
+{"id":"g05-two-utterances","audio":"g05-two-utterances.wav","text":"good morning thank you friend","lang":"en","set":"golden-synthetic","accent":"us","speech":[[0.4,1.04],[2.24,3.22]]}
+{"id":"g06-silence","audio":"g06-silence.wav","text":"","lang":"en","set":"golden-synthetic","accent":"us","speech":[]}
+{"id":"g07-music","audio":"g07-music.wav","text":"","lang":"en","set":"golden-synthetic","accent":"uk","speech":[]}
+{"id":"g08-zh","audio":"g08-zh.wav","text":"你好世界","lang":"zh","set":"golden-synthetic","accent":"mandarin","speech":[[0.5,1.7]]}

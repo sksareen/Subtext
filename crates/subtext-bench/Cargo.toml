@@ -1,0 +1,23 @@
+[package]
+name = "subtext-bench"
+description = "Evaluation harness for Subtext: manifests, metrics, scorecards and the regression gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "subtext_bench"
+
+[[bin]]
+name = "subtext-bench"
+path = "src/main.rs"
+
+[dependencies]
+subtext-core.workspace = true
+subtext-fakes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

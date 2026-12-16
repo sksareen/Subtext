@@ -1,0 +1,137 @@
+//! Runs clips through a backend and scores them.
+//!
+//! [`build_stages`] is the backend registry: add a match arm there when a real
+//! backend lands. It gets the clip (so it can open the audio) and returns the
+//! stages and pipeline config for that clip.
+
+use crate::manifest::{Clip, Manifest};
+use crate::metrics::{score_clip, ClipResult};
+use std::time::Duration;
+use subtext_core::{Error, Lang, LocalAgreement, Pipeline, PipelineConfig, Result, Stages};
+use subtext_fakes::{DictionaryTranslator, EnergyGate, MemorySink, ScriptedTranscriber, WavSource};
+
+/// Names accepted by `--backend`.
+pub const BACKENDS: &[&str] = &["fake"];
+
+pub fn build_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfig)> {
+    match backend {
+        "fake" => fake_stages(clip),
+        other => Err(Error::Config(format!(
+            "unknown backend '{other}' (available: {})",
+            BACKENDS.join(", ")
+        ))),
+    }
+}
+
+/// Splits `text` across `segments` in proportion to their length.
+fn spread_over_segments(text: &str, segments: &[(Duration, Duration)]) -> Vec<subtext_core::Word> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let total: f64 = segments.iter().map(|(s, e)| (*e - *s).as_secs_f64()).sum();
+    if tokens.is_empty() || total <= 0.0 {
+        return Vec::new();
+    }
+    let (mut words, mut used_len, mut taken) = (Vec::new(), 0.0, 0);
+    for (s, e) in segments {
+        used_len += (*e - *s).as_secs_f64();
+        let upto = ((tokens.len() as f64 * used_len / total).round() as usize).min(tokens.len());
+        if upto > taken {
+            words.extend(ScriptedTranscriber::spread(&tokens[taken..upto].join(" "), *s, *e));
+            taken = upto;
+        }
+    }
+    words
+}
+
+/// WavSource + EnergyGate + ScriptedTranscriber (reference text spread over
+/// the speech segments) + LocalAgreement + DictionaryTranslator + MemorySink.
+fn fake_stages(clip: &Clip) -> Result<(Stages, PipelineConfig)> {
+    let source = WavSource::open(&clip.audio_path)?;
+    let segments: Vec<(Duration, Duration)> = match &clip.speech {
+        Some(s) => s
+            .iter()
+            .map(|[a, b]| (Duration::from_secs_f64(a.max(0.0)), Duration::from_secs_f64(b.max(0.0))))
+            .collect(),
+        None => vec![(Duration::ZERO, source.duration())],
+    };
+    let script = spread_over_segments(&clip.text, &segments);
+    let stages = Stages {
+        source: Box::new(source),
+        gate: Box::new(EnergyGate::default()),
+        transcriber: Box::new(ScriptedTranscriber::new(script).with_revision_noise(true)),
+        stabilizer: Box::new(LocalAgreement::default()),
+        translator: clip
+            .target_lang
+            .as_ref()
+            .map(|_| Box::new(DictionaryTranslator::demo_en_es()) as _),
+        sink: Box::new(MemorySink::new()),
+    };
+    let config = PipelineConfig {
+        source_lang: Some(Lang::new(clip.lang.clone())),
+        target_lang: clip.target_lang.as_ref().map(|t| Lang::new(t.clone())),
+        ..Default::default()
+    };
+    Ok((stages, config))
+}
+
+pub fn run_clip(backend: &str, clip: &Clip) -> Result<ClipResult> {
+    let (stages, config) = build_stages(backend, clip)?;
+    let report = Pipeline::new(stages, config).run()?;
+    Ok(score_clip(clip, &report))
+}
+
+/// Runs the first `limit` clips (all when None). `progress` is called before each clip.
+pub fn run_manifest(
+    manifest: &Manifest,
+    backend: &str,
+    limit: Option<usize>,
+    mut progress: impl FnMut(usize, &Clip),
+) -> Result<Vec<ClipResult>> {
+    let n = limit.unwrap_or(usize::MAX).min(manifest.clips.len());
+    manifest
+        .clips
+        .iter()
+        .take(n)
+        .enumerate()
+        .map(|(i, clip)| {
+            progress(i, clip);
+            run_clip(backend, clip).map_err(|e| Error::Config(format!("clip '{}': {e}", clip.id)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn spreads_words_by_segment_length() {
+        let w = spread_over_segments("a b c d e", &[(ms(0), ms(400)), (ms(1000), ms(1600))]);
+        assert_eq!(w.len(), 5);
+        assert!(w[1].end <= ms(400));
+        assert!(w[2].start >= ms(1000));
+        assert!(spread_over_segments("", &[(ms(0), ms(10))]).is_empty());
+        assert!(spread_over_segments("a", &[]).is_empty());
+    }
+
+    #[test]
+    fn unknown_backend_lists_available() {
+        let clip = Clip {
+            id: "x".into(),
+            audio: "x.wav".into(),
+            text: String::new(),
+            lang: "en".into(),
+            set: "s".into(),
+            accent: None,
+            target_lang: None,
+            translation_ref: None,
+            speech: None,
+            audio_path: "x.wav".into(),
+        };
+        let err = build_stages("nope", &clip).err().unwrap().to_string();
+        assert!(err.contains("fake"), "{err}");
+    }
+}
