@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 subtext-core.workspace = true
 subtext-fakes.workspace = true
+subtext-ears.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

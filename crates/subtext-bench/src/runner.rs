@@ -7,15 +7,18 @@
 use crate::manifest::{Clip, Manifest};
 use crate::metrics::{score_clip, ClipResult};
 use std::time::Duration;
-use subtext_core::{Error, Lang, LocalAgreement, Pipeline, PipelineConfig, Result, Stages};
+use subtext_core::{Error, Lang, LocalAgreement, Pipeline, PipelineConfig, Result, SpeechGate, Stages};
 use subtext_fakes::{DictionaryTranslator, EnergyGate, MemorySink, ScriptedTranscriber, WavSource};
 
 /// Names accepted by `--backend`.
-pub const BACKENDS: &[&str] = &["fake"];
+/// A `+gate` suffix swaps the speech gate: `fake+silero` uses [`subtext_ears::SileroGate`]
+/// (needs ONNX Runtime, see crates/subtext-ears/scripts/fetch-ort.sh) instead of `EnergyGate`.
+pub const BACKENDS: &[&str] = &["fake", "fake+silero"];
 
 pub fn build_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfig)> {
     match backend {
-        "fake" => fake_stages(clip),
+        "fake" => fake_stages(clip, Box::new(EnergyGate::default())),
+        "fake+silero" => fake_stages(clip, Box::new(subtext_ears::SileroGate::new()?)),
         other => Err(Error::Config(format!(
             "unknown backend '{other}' (available: {})",
             BACKENDS.join(", ")
@@ -44,7 +47,7 @@ fn spread_over_segments(text: &str, segments: &[(Duration, Duration)]) -> Vec<su
 
 /// WavSource + EnergyGate + ScriptedTranscriber (reference text spread over
 /// the speech segments) + LocalAgreement + DictionaryTranslator + MemorySink.
-fn fake_stages(clip: &Clip) -> Result<(Stages, PipelineConfig)> {
+fn fake_stages(clip: &Clip, gate: Box<dyn SpeechGate>) -> Result<(Stages, PipelineConfig)> {
     let source = WavSource::open(&clip.audio_path)?;
     let segments: Vec<(Duration, Duration)> = match &clip.speech {
         Some(s) => s
@@ -56,7 +59,7 @@ fn fake_stages(clip: &Clip) -> Result<(Stages, PipelineConfig)> {
     let script = spread_over_segments(&clip.text, &segments);
     let stages = Stages {
         source: Box::new(source),
-        gate: Box::new(EnergyGate::default()),
+        gate,
         transcriber: Box::new(ScriptedTranscriber::new(script).with_revision_noise(true)),
         stabilizer: Box::new(LocalAgreement::default()),
         translator: clip

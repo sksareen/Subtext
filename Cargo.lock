@@ -705,6 +705,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subtext-core",
+ "subtext-ears",
  "subtext-fakes",
  "tempfile",
 ]
