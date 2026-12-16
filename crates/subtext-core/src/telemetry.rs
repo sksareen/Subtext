@@ -96,12 +96,22 @@ impl RunReport {
 
     /// Final transcript of the whole run as one string.
     pub fn full_transcript(&self) -> String {
-        self.transcript.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ")
+        self.transcript
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// Final translation of the whole run as one string.
     pub fn full_translation(&self) -> String {
-        self.translations.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ")
+        self.translations
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// Total compute spent in one stage.

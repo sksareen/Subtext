@@ -83,7 +83,10 @@ impl Pipeline {
         Self {
             stages,
             config,
-            report: RunReport { backends, ..Default::default() },
+            report: RunReport {
+                backends,
+                ..Default::default()
+            },
             utterance_id: 0,
             in_utterance: false,
             since_decode: Duration::ZERO,
@@ -127,7 +130,11 @@ impl Pipeline {
     }
 
     fn call(&mut self, stage: Stage, stream_time: Duration, compute: Duration) {
-        self.report.calls.push(StageCall { stage, stream_time, compute });
+        self.report.calls.push(StageCall {
+            stage,
+            stream_time,
+            compute,
+        });
     }
 
     fn handle(&mut self, ev: SpeechEvent) -> Result<()> {
@@ -175,7 +182,11 @@ impl Pipeline {
     /// One decode, stabilize, (maybe) translate, show cycle.
     fn cycle(&mut self, is_final: bool, stream_time: Duration) -> Result<()> {
         let t0 = Instant::now();
-        let hyp = if is_final { self.stages.transcriber.finish()? } else { self.stages.transcriber.decode()? };
+        let hyp = if is_final {
+            self.stages.transcriber.finish()?
+        } else {
+            self.stages.transcriber.decode()?
+        };
         let asr = t0.elapsed();
         self.call(Stage::Transcribe, stream_time, asr);
 
@@ -229,7 +240,9 @@ impl Pipeline {
         if is_final {
             self.report.transcript.push(caption.original_committed.clone());
             if self.config.target_lang.is_some() && self.stages.translator.is_some() {
-                self.report.translations.push(caption.translation.clone().unwrap_or_default());
+                self.report
+                    .translations
+                    .push(caption.translation.clone().unwrap_or_default());
             }
             if !caption.original_committed.is_empty() {
                 self.history.push(caption.original_committed);

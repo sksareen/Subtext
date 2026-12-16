@@ -27,7 +27,11 @@ impl LocalAgreement {
     /// `n` is how many consecutive hypotheses must agree; 2 is the usual
     /// choice. Values below 1 are treated as 1 (commit everything at once).
     pub fn new(n: usize) -> Self {
-        Self { n: n.max(1), history: Vec::new(), committed: Vec::new() }
+        Self {
+            n: n.max(1),
+            history: Vec::new(),
+            committed: Vec::new(),
+        }
     }
 
     pub fn committed(&self) -> &[Word] {
@@ -116,9 +120,19 @@ mod tests {
         let words = text
             .split_whitespace()
             .enumerate()
-            .map(|(i, t)| Word::new(t, Duration::from_millis(i as u64 * 300), Duration::from_millis(i as u64 * 300 + 250)))
+            .map(|(i, t)| {
+                Word::new(
+                    t,
+                    Duration::from_millis(i as u64 * 300),
+                    Duration::from_millis(i as u64 * 300 + 250),
+                )
+            })
             .collect();
-        Hypothesis { words, lang: None, is_final }
+        Hypothesis {
+            words,
+            lang: None,
+            is_final,
+        }
     }
 
     fn texts(words: &[Word]) -> Vec<&str> {

@@ -3,7 +3,11 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("{stage} backend '{backend}' failed: {message}")]
-    Backend { stage: &'static str, backend: String, message: String },
+    Backend {
+        stage: &'static str,
+        backend: String,
+        message: String,
+    },
     #[error("bad configuration: {0}")]
     Config(String),
     #[error("i/o error: {0}")]
@@ -12,7 +16,11 @@ pub enum Error {
 
 impl Error {
     pub fn backend(stage: &'static str, backend: impl Into<String>, message: impl Into<String>) -> Self {
-        Error::Backend { stage, backend: backend.into(), message: message.into() }
+        Error::Backend {
+            stage,
+            backend: backend.into(),
+            message: message.into(),
+        }
     }
 }
 

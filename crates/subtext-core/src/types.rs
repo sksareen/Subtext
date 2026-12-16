@@ -93,7 +93,12 @@ pub struct Word {
 
 impl Word {
     pub fn new(text: impl Into<String>, start: Duration, end: Duration) -> Self {
-        Self { text: text.into(), start, end, confidence: None }
+        Self {
+            text: text.into(),
+            start,
+            end,
+            confidence: None,
+        }
     }
 }
 
@@ -182,7 +187,9 @@ pub mod duration_secs {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
         let secs = f64::deserialize(d)?;
         if !secs.is_finite() || secs < 0.0 {
-            return Err(serde::de::Error::custom("duration must be a finite, non-negative number of seconds"));
+            return Err(serde::de::Error::custom(
+                "duration must be a finite, non-negative number of seconds",
+            ));
         }
         Ok(Duration::from_secs_f64(secs))
     }
@@ -203,7 +210,9 @@ pub mod duration_secs {
             match Option::<f64>::deserialize(d)? {
                 None => Ok(None),
                 Some(secs) if secs.is_finite() && secs >= 0.0 => Ok(Some(Duration::from_secs_f64(secs))),
-                Some(_) => Err(serde::de::Error::custom("duration must be a finite, non-negative number of seconds")),
+                Some(_) => Err(serde::de::Error::custom(
+                    "duration must be a finite, non-negative number of seconds",
+                )),
             }
         }
     }
