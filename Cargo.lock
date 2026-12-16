@@ -187,6 +187,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "subtext-overlay-model"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "subtext-core",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
