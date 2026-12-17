@@ -48,6 +48,9 @@ SR = 16000
 DECODE_MS = int(os.environ.get("DECODE_MS", "400"))  # draft re-decode cadence
 MIN_SILENCE_S = float(os.environ.get("MIN_SILENCE_S", "0.35"))  # pause that ends an utterance
 MAX_UTT_S = float(os.environ.get("MAX_UTT_S", "8"))  # force a final on long monologues
+COMMIT_AFTER_S = float(os.environ.get("COMMIT_AFTER_S", "2.5"))  # lock words once the window is this long
+HOLD_BACK_S = 1.0
+CTX_S = 0.6  # locked audio decoded again in front of the unlocked part  # never lock words from the last second of audio
 LID_AT_S = 1.5  # spoken-language check after this much speech (auto mode)
 PAD_S = 0.15  # audio kept around each speech segment
 THREADS = int(os.environ.get("ASR_THREADS", "4"))
@@ -177,10 +180,17 @@ def load_parakeet():
     )
 
     def parakeet(samples):
+        """Returns [[word, start seconds], ...]."""
         s = rec.create_stream()
         s.accept_waveform(SR, samples)
         rec.decode_stream(s)
-        return clean(s.result.text)
+        words = []
+        for tok, ts in zip(s.result.tokens, s.result.timestamps):
+            if tok.startswith(" ") or not words:
+                words.append([tok.strip(), ts])
+            else:
+                words[-1][0] += tok
+        return [w for w in words if w[0]]
 
     return parakeet
 
@@ -242,6 +252,9 @@ class Utterance:
         self.lid_started = False
         self.text = ""
         self.decoded_to = start  # absolute sample index covered by the last decode
+        self.committed = []  # words locked in (agreed by two decodes, not in the last second)
+        self.commit_idx = start  # absolute sample index where the unlocked audio starts
+        self.prev = []  # unlocked words of the previous draft
         self.first_shown = None  # wall time the first words of this utterance were on screen
         self.first_translated = None  # wall time the first translated words were on screen
         self.final_audio = None
@@ -331,6 +344,8 @@ class Translator(threading.Thread):
                     log("translate failed:", e)
                     out = text
                 original = text
+            if not final and original:
+                original = utt.text or original  # the source line shows the newest draft
             self.feed.write(utt, original, out, final)
             if final:
                 self.on_final(utt, text, out)
@@ -477,12 +492,51 @@ def main():
             u.lang_ready.set()
         return u
 
-    def decode(u, samples, final):
+    def decode_parakeet(u, end, final):
+        """Decode only the audio after the locked words (LocalAgreement-2), so drafts stay cheap
+        however long the utterance gets."""
+        # Decode with a little already-locked audio in front, so the first new word is not cut,
+        # then drop the words that belong to that context.
+        ctx = min(int(CTX_S * SR), u.commit_idx - max(u.start, buf_start)) if u.committed else 0
+        win = clip(u.commit_idx - ctx, end)
+        words = [[w, t - ctx / SR] for w, t in parakeet(win)]
+        words = [w for w in words if w[1] >= -0.08] if ctx else words
+        # The window can start inside the last locked word; drop a repeat of it.
+        norm = lambda w: re.sub(r"[^\w']", "", w.lower())
+        for k in (3, 2, 1):
+            if len(words) >= k and len(u.committed) >= k and \
+                    [norm(w) for w, _ in words[:k]] == [norm(w) for w in u.committed[-k:]]:
+                words = words[k:]
+                break
+        cur = [w for w, _ in words]
+        if not final and len(win) - ctx > COMMIT_AFTER_S * SR:
+            n = 0
+            while n < min(len(cur), len(u.prev)) and cur[n] == u.prev[n]:
+                n += 1
+            limit = (len(win) - ctx) / SR - HOLD_BACK_S
+            while n > 0 and words[n - 1][1] > limit:
+                n -= 1
+            if 0 < n < len(words):
+                u.committed += cur[:n]
+                u.commit_idx += max(0, int(words[n][1] * SR))
+                cur = cur[n:]
+        if len(cur) < len(u.prev) - 2:
+            # Parakeet sometimes returns nothing for a window that starts mid-sentence. Never let a
+            # caption go backwards: keep the last draft, and for the final decode the whole utterance.
+            if not final:
+                return u.text
+            return clean(" ".join(w for w, _ in parakeet(clip(u.start, end))))
+        u.prev = cur
+        return clean(" ".join(u.committed + cur))
+
+    def decode(u, end, final):
         nonlocal prompt
         if u.engine == "parakeet":
-            text = parakeet(samples)
+            text = decode_parakeet(u, end, final)
         else:
-            text, lang = whisper(samples, prompt if final else "", u.lang or "auto")
+            samples = clip(u.start, end)
+            same = u.lang is not None and u.lang == prompt_lang[0]
+            text, lang = whisper(samples, prompt if final and same else "", u.lang or "auto")
             if source() == "auto":
                 u.lang = lang
                 sticky["lang"] = lang
@@ -490,7 +544,7 @@ def main():
                 if parakeet and lang in PARAKEET_LANGS:
                     u.engine = "parakeet"
         if final and text:
-            prompt = text[-200:]
+            prompt, prompt_lang[0] = text[-200:], u.lang
         return text
 
     def maybe_lid(u, final):
@@ -512,6 +566,8 @@ def main():
         feed.write(u, text, None, False)  # source words now, translation catches up
         mt.submit(u, text, False)
 
+    prompt_lang = [None]  # language of the whisper prompt; never prompt across languages
+    last_end = [0]  # absolute sample index where the last caption's audio ended
     draft_cost = [0.0]  # smoothed seconds per draft decode
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -542,17 +598,32 @@ def main():
             while not vad.empty():
                 seg = vad.front
                 seg_start, seg_len = seg.start, len(seg.samples)
+                seg_end = seg_start + seg_len
                 vad.pop()
+                if utt is not None and vad.is_speech_detected() and seg_end - utt.start < 2 * MAX_UTT_S * SR:
+                    # Speech already resumed after a short pause: keep this caption growing.
+                    continue
                 u = utt or start_utt(seg_start - int(PAD_S * SR))
-                u.speech_start = seg_start
-                u.end_index = seg_start + seg_len
+                if utt is None:
+                    u.speech_start = seg_start
+                u.end_index = seg_end
                 audio_seg = clip(seg_start - int(PAD_S * SR), seg_start + seg_len + int(PAD_S * SR))
                 maybe_lid(u, final=True)
                 if u.engine == "parakeet" and source() == "auto" and u.lang is None:
                     u.lang = u.guess  # replaced by the language check if it disagrees
                 u.final_audio, u.final_engine = audio_seg.copy(), u.engine
-                text = decode(u, audio_seg, final=True)
+                if u.engine == "parakeet" and u.text and u.decoded_to >= seg_end + int(0.25 * SR):
+                    # The last draft already heard all of it: commit without decoding again. It may
+                    # have heard a little past the pause too, so the next caption starts after it.
+                    text, covered = u.text, u.decoded_to
+                else:
+                    text = decode(u, seg_end + int(PAD_S * SR), final=True)
+                    covered = max(seg_end, u.commit_idx)
                 utt = None
+                last_end[0] = covered
+                if vad.is_speech_detected():
+                    # Forced split of a long run of speech: the next caption starts where this one ends.
+                    utt = start_utt(covered)
                 if not text:
                     if u.text:
                         feed.write(u, "", "", True)  # drafts turned out to be noise: clear them
@@ -564,8 +635,12 @@ def main():
             # Speech in progress: draft it every DECODE_MS of new audio.
             if vad.is_speech_detected():
                 if utt is None:
-                    # Silero needs min_speech_duration to fire; start a little before that.
-                    utt = start_utt(max(buf_start, now_idx - int((0.2 + 0.1 + PAD_S) * SR)))
+                    # Silero needs min_speech_duration to fire; start a little before that, but never
+                    # leave a gap after a caption that was just cut (long speech is split without a pause).
+                    start = max(buf_start, now_idx - int((0.2 + 0.1 + PAD_S) * SR))
+                    if 0 <= start - last_end[0] < int(0.5 * SR):
+                        start = last_end[0]
+                    utt = start_utt(start)
                 maybe_lid(utt, final=False)
                 # Back off when decoding is slow so drafts never starve the final or translation:
                 # spend at most about half the wall clock on drafts.
@@ -576,7 +651,7 @@ def main():
                         utt.lang = utt.guess
                     t = time.time()
                     try:
-                        emit_draft(utt, decode(utt, clip(utt.start, now_idx), final=False))
+                        emit_draft(utt, decode(utt, now_idx, final=False))
                     except Exception as e:
                         log("draft decode failed:", e)
                     draft_cost[0] = 0.7 * draft_cost[0] + 0.3 * (time.time() - t)

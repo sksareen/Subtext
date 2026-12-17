@@ -29,9 +29,11 @@ Changes apply from the next caption. `./run.sh <pid>` captions a single app.
 ## How it works
 
 - `crates/subtext-ears/examples/ears-stream.rs` streams system audio as raw 16 kHz mono f32 on stdout.
-- `live.py` runs Silero VAD on it. While someone is speaking it re-decodes the utterance every 0.4 s
-  (`DECODE_MS`, backing off if decoding gets slow) and shows it as a draft; at the first 0.35 s pause
-  (`MIN_SILENCE_S`) or after 8 s (`MAX_UTT_S`) it decodes once more and commits the caption.
+- `live.py` runs Silero VAD on it. While someone is speaking it decodes every 0.4 s (`DECODE_MS`, backing
+  off if decoding gets slow) and shows a draft. Words that two decodes in a row agree on, and that are not
+  in the last second, are locked (LocalAgreement-2), so each draft only re-decodes the unlocked tail plus
+  0.6 s of context: drafts stay cheap however long someone talks. At the first 0.35 s pause
+  (`MIN_SILENCE_S`) the caption is committed, straight from the last draft when it already heard the end.
 - Speech runs on Parakeet TDT 0.6B v3 (sherpa-onnx, int8, CPU) for its 25 European languages. Every other
   language goes to the local `whisper-server` (large-v3-turbo). In auto-detect mode whisper only identifies
   the language of each utterance in the background, so it never holds up the words.
@@ -59,16 +61,16 @@ SUBTEXT_EARS_CMD="python replay.py talk.wav" uv run python live.py   # 16 kHz mo
 
 | | v0.1 (M2 Air) | v0.2 (4 vCPU cloud Xeon, no GPU) |
 |---|---|---|
-| First words on screen | 3.9 s average, 5.9 s worst (wait for the 4 s chunk, then 1.7 s whisper + 0.2 s NLLB) | 0.9 s p50, 3.8 s p95 |
-| First translation | same as above | 1.5 s p50, 5.4 s p95 |
-| Final after speech ends | 0 to 5.9 s depending on where the chunk boundary fell | 2.3 s p50, 5.7 s p95 |
+| First words on screen | 3.9 s average, 5.9 s worst (wait for the 4 s chunk, then 1.7 s whisper + 0.2 s NLLB) | 0.6 s p50, 1.0 s p95 |
+| First translation | same as above | 0.9 s p50, 3.3 s p95 |
+| Final after speech ends | 0 to 5.9 s depending on where the chunk boundary fell | 1.5 s p50, 3.3 s p95 |
 
 v0.2 was measured on 22 LibriSpeech utterances (2.6 min, English to Spanish) on a 4-core cloud CPU where
 speech, translation and drafts compete for the same cores, so the tail is CPU starvation. Run it on the Mac for real numbers.
 
 ## Known limits (v0.1)
 
-- Drafts re-decode the whole utterance (up to 8 s); the Rust `subtext-core` pipeline with LocalAgreement is the long-term home.
+- The Rust `subtext-core` pipeline is the long-term home for this loop; `live.py` is the fast way to try it.
 - In auto-detect mode the first utterance after a language switch waits for whisper's language check before it is translated; pin the language under Spoken language to skip that.
 - Song lyrics are weak; spoken dialogue is good.
 - macOS only; the Windows capture path exists but this demo is untested there.
