@@ -1,0 +1,15 @@
+[package]
+name = "subtext-overlay-native"
+description = "Subtext overlay renderer B: winit + softbuffer + fontdue, no GPU, no webview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+subtext-core.workspace = true
+subtext-fakes.workspace = true
+subtext-overlay-model.workspace = true
+winit = "0.30"
+softbuffer = "0.4"
+fontdue = "0.9"
