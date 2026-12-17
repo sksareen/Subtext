@@ -13,17 +13,34 @@ use subtext_fakes::{DictionaryTranslator, EnergyGate, MemorySink, ScriptedTransc
 /// Names accepted by `--backend`.
 /// A `+gate` suffix swaps the speech gate: `fake+silero` uses [`subtext_ears::SileroGate`]
 /// (needs ONNX Runtime, see crates/subtext-ears/scripts/fetch-ort.sh) instead of `EnergyGate`.
-pub const BACKENDS: &[&str] = &["fake", "fake+silero"];
+pub const BACKENDS: &[&str] = &["fake", "fake+silero", "whisper-turbo", "whisper-small"];
 
 pub fn build_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfig)> {
     match backend {
         "fake" => fake_stages(clip, Box::new(EnergyGate::default())),
         "fake+silero" => fake_stages(clip, Box::new(subtext_ears::SileroGate::new()?)),
+        "whisper-turbo" => whisper_stages(clip, "ggml-large-v3-turbo-q5_0.bin", "whisper-turbo"),
+        "whisper-small" => whisper_stages(clip, "ggml-small.bin", "whisper-small"),
         other => Err(Error::Config(format!(
             "unknown backend '{other}' (available: {})",
             BACKENDS.join(", ")
         ))),
     }
+}
+
+/// Whisper (whisper.cpp) + SileroGate + LocalAgreement + DictionaryTranslator + MemorySink.
+/// Model dir from SUBTEXT_MODELS (default bench/models), threads from SUBTEXT_THREADS (default 4).
+fn whisper_stages(clip: &Clip, model_file: &str, name: &str) -> Result<(Stages, PipelineConfig)> {
+    let dir = std::env::var("SUBTEXT_MODELS").unwrap_or_else(|_| "bench/models".into());
+    let threads = std::env::var("SUBTEXT_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(4);
+    let model = std::path::Path::new(&dir).join("whisper").join(model_file);
+    let tr = subtext_whisper::WhisperTranscriber::new(name, model, threads, Some(Lang::new(clip.lang.clone())))?;
+    let (mut stages, config) = fake_stages(clip, Box::new(subtext_ears::SileroGate::new()?))?;
+    stages.transcriber = Box::new(tr);
+    Ok((stages, config))
 }
 
 /// Splits `text` across `segments` in proportion to their length.
