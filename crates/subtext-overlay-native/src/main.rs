@@ -136,13 +136,13 @@ fn main() {
 
     let pipeline_state = state.clone();
     thread::spawn(move || {
-        for i in 0.. {
+        for phrase in PHRASES.iter().cycle() {
             let sink = Sink {
                 state: pipeline_state.clone(),
                 started,
                 pace_from: Instant::now(),
             };
-            let (stages, config) = demo_stages_with_sink(PHRASES[i % PHRASES.len()], Some("es"), Box::new(sink));
+            let (stages, config) = demo_stages_with_sink(phrase, Some("es"), Box::new(sink));
             let _ = Pipeline::new(stages, config).run();
             thread::sleep(Duration::from_millis(1500));
         }
