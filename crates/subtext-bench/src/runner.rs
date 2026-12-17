@@ -13,12 +13,13 @@ use subtext_fakes::{DictionaryTranslator, EnergyGate, MemorySink, ScriptedTransc
 /// Names accepted by `--backend`.
 /// A `+gate` suffix swaps the speech gate: `fake+silero` uses [`subtext_ears::SileroGate`]
 /// (needs ONNX Runtime, see crates/subtext-ears/scripts/fetch-ort.sh) instead of `EnergyGate`.
-pub const BACKENDS: &[&str] = &["fake", "fake+silero"];
+pub const BACKENDS: &[&str] = &["fake", "fake+silero", "moonshine-base", "parakeet-v3", "qwen3-asr-0.6b"];
 
 pub fn build_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfig)> {
     match backend {
         "fake" => fake_stages(clip, Box::new(EnergyGate::default())),
         "fake+silero" => fake_stages(clip, Box::new(subtext_ears::SileroGate::new()?)),
+        name if subtext_speech::Model::from_backend_name(name).is_some() => sherpa_stages(name, clip),
         other => Err(Error::Config(format!(
             "unknown backend '{other}' (available: {})",
             BACKENDS.join(", ")
@@ -61,6 +62,42 @@ fn fake_stages(clip: &Clip, gate: Box<dyn SpeechGate>) -> Result<(Stages, Pipeli
         source: Box::new(source),
         gate,
         transcriber: Box::new(ScriptedTranscriber::new(script).with_revision_noise(true)),
+        stabilizer: Box::new(LocalAgreement::default()),
+        translator: clip
+            .target_lang
+            .as_ref()
+            .map(|_| Box::new(DictionaryTranslator::demo_en_es()) as _),
+        sink: Box::new(MemorySink::new()),
+    };
+    let config = PipelineConfig {
+        source_lang: Some(Lang::new(clip.lang.clone())),
+        target_lang: clip.target_lang.as_ref().map(|t| Lang::new(t.clone())),
+        ..Default::default()
+    };
+    Ok((stages, config))
+}
+
+/// Real speech-to-text through sherpa-onnx (crates/subtext-speech): WavSource + SileroGate
+/// (EnergyGate when `SUBTEXT_GATE=energy`) + SherpaTranscriber + LocalAgreement +
+/// DictionaryTranslator (only with a target language) + MemorySink.
+/// Env: `SUBTEXT_MODELS` (model directory, default `bench/models`), `SUBTEXT_THREADS` (default 4).
+fn sherpa_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfig)> {
+    let model = subtext_speech::Model::from_backend_name(backend)
+        .ok_or_else(|| Error::Config(format!("not a sherpa backend: {backend}")))?;
+    let models = std::env::var_os("SUBTEXT_MODELS").unwrap_or_else(|| "bench/models".into());
+    let threads = std::env::var("SUBTEXT_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(4);
+    let gate: Box<dyn SpeechGate> = match std::env::var("SUBTEXT_GATE").as_deref() {
+        Ok("energy") => Box::new(EnergyGate::default()),
+        _ => Box::new(subtext_ears::SileroGate::new()?),
+    };
+    let transcriber = subtext_speech::SherpaTranscriber::new(model, std::path::Path::new(&models), threads)?;
+    let stages = Stages {
+        source: Box::new(WavSource::open(&clip.audio_path)?),
+        gate,
+        transcriber: Box::new(transcriber),
         stabilizer: Box::new(LocalAgreement::default()),
         translator: clip
             .target_lang
