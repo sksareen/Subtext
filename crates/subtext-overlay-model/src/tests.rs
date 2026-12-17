@@ -137,6 +137,15 @@ fn old_utterance_ids_are_ignored() {
 }
 
 #[test]
+fn late_update_for_previous_utterance_lands_in_place() {
+    let mut s = OverlayState::new(opts(80.0, false));
+    s.apply(&cap(1, "", "one", None), ms(0));
+    s.apply(&cap(2, "", "two", None), ms(10));
+    s.apply(&cap(1, "one", "", Some("uno")), ms(20));
+    assert_eq!(texts(&s.frame(ms(30))), vec!["uno", "two"]);
+}
+
+#[test]
 fn hides_after_six_seconds_without_captions() {
     let mut s = OverlayState::new(opts(80.0, false));
     s.apply(&cap(1, "hi", "", None), ms(0));

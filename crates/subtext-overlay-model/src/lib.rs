@@ -142,11 +142,15 @@ impl OverlayState {
 
     /// Feeds a caption received at (overlay clock) `now`.
     pub fn apply(&mut self, caption: &Caption, now: Duration) {
-        match self.utts.last_mut() {
-            Some(u) if u.id == caption.utterance_id => {
-                u.caption = caption.clone();
-                u.updated = now;
-            }
+        // An update can land for the previous utterance too: a translation that finishes
+        // after the next utterance has started still replaces its line in place.
+        if let Some(u) = self.utts.iter_mut().find(|u| u.id == caption.utterance_id) {
+            u.caption = caption.clone();
+            u.updated = now;
+            self.settle(now);
+            return;
+        }
+        match self.utts.last() {
             Some(u) if u.id > caption.utterance_id => return,
             _ => {
                 self.utts.push(Utterance {

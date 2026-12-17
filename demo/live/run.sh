@@ -10,7 +10,8 @@ export SUBTEXT_MODELS=${SUBTEXT_MODELS:-$SUBTEXT_HOME/models}
 mkdir -p "$SUBTEXT_HOME"
 
 for f in "$REPO/target/release/subtext-desktop" "$REPO/target/release/examples/ears-stream" \
-         "$SUBTEXT_MODELS/ggml-large-v3-turbo-q5_0.bin" "$SUBTEXT_MODELS/nllb-600m-ct2/model.bin"; do
+         "$SUBTEXT_MODELS/ggml-large-v3-turbo-q5_0.bin" "$SUBTEXT_MODELS/nllb-600m-ct2/model.bin" \
+         "$SUBTEXT_MODELS/silero_vad.onnx"; do
   [ -e "$f" ] || { echo "Missing $f. Run ./setup.sh first."; exit 1; }
 done
 
