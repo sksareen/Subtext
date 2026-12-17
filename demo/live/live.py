@@ -28,18 +28,41 @@ HOME = os.path.expanduser(os.environ.get("SUBTEXT_HOME", "~/.subtext"))
 MODELS = os.path.expanduser(os.environ.get("SUBTEXT_MODELS", os.path.join(HOME, "models")))
 FEED = os.path.join(HOME, "feed.jsonl")
 LANG_FILE = os.path.join(HOME, "target_lang")
+SRC_FILE = os.path.join(HOME, "source_lang")
 WHISPER = os.environ.get("WHISPER_URL", "http://127.0.0.1:8178/inference")
 DEFAULT_LANG = "spa_Latn"
 CHUNK_S = float(os.environ.get("CHUNK_S", "4"))
 SR = 16000
 
 
+def _read(path, default):
+    try:
+        return open(path).read().strip() or default
+    except OSError:
+        return default
+
+
 def target():
     """NLLB code of the language picked in the caption window's menu (re-read every caption)."""
-    try:
-        return open(LANG_FILE).read().strip() or DEFAULT_LANG
-    except OSError:
-        return DEFAULT_LANG
+    return _read(LANG_FILE, DEFAULT_LANG)
+
+
+def source():
+    """Whisper code of the spoken language, or "auto" to detect it per caption."""
+    return _read(SRC_FILE, "auto")
+
+
+# Whisper language code -> NLLB-200 code, for the languages whisper detects well.
+NLLB = {
+    "en": "eng_Latn", "es": "spa_Latn", "hi": "hin_Deva", "fr": "fra_Latn", "de": "deu_Latn",
+    "it": "ita_Latn", "pt": "por_Latn", "ja": "jpn_Jpan", "ko": "kor_Hang", "zh": "zho_Hans",
+    "ar": "arb_Arab", "ru": "rus_Cyrl", "tr": "tur_Latn", "nl": "nld_Latn", "pl": "pol_Latn",
+    "uk": "ukr_Cyrl", "vi": "vie_Latn", "id": "ind_Latn", "th": "tha_Thai", "bn": "ben_Beng",
+    "ur": "urd_Arab", "ta": "tam_Taml", "te": "tel_Telu", "mr": "mar_Deva", "gu": "guj_Gujr",
+    "pa": "pan_Guru", "fa": "pes_Arab", "he": "heb_Hebr", "el": "ell_Grek", "sv": "swe_Latn",
+    "da": "dan_Latn", "no": "nob_Latn", "fi": "fin_Latn", "cs": "ces_Latn", "ro": "ron_Latn",
+    "hu": "hun_Latn", "ms": "zsm_Latn", "tl": "tgl_Latn", "sw": "swh_Latn", "ca": "cat_Latn",
+}
 
 NOISE = re.compile(r"\*[^*]*\*|\[[^\]]*\]|\([^)]*\)|[♪♫¶]")
 JUNK = {"", "music", "music.", "you", "thank you.", "thanks for watching!", "bye.", "."}
@@ -60,10 +83,11 @@ def wav_bytes(samples):
     return buf.getvalue()
 
 
-def transcribe(samples, prompt=""):
+def transcribe(samples, prompt="", language="auto"):
+    """Returns (text, whisper language code)."""
     boundary = uuid.uuid4().hex
     parts = []
-    for k, v in (("response_format", "json"), ("temperature", "0"), ("prompt", prompt)):
+    for k, v in (("response_format", "verbose_json"), ("temperature", "0"), ("prompt", prompt), ("language", language)):
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
     parts.append(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
@@ -74,25 +98,42 @@ def transcribe(samples, prompt=""):
         WHISPER, data=b"".join(parts), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
     )
     with urllib.request.urlopen(req, timeout=30) as r:
-        text = json.load(r).get("text", "")
-    text = " ".join(NOISE.sub(" ", text).split())
-    if not re.search(r"[A-Za-z]{2}", text):
-        return ""
-    return "" if text.lower() in JUNK else text
+        d = json.load(r)
+    text = " ".join(NOISE.sub(" ", d.get("text", "")).split())
+    lang = d.get("language") or language
+    lang = LANG_NAMES.get(lang, lang)
+    if not re.search(r"[^\W\d_]{2}", text) or text.lower() in JUNK:
+        return "", lang
+    return text, lang
+
+
+# whisper-server reports full names ("spanish"); map them back to codes.
+LANG_NAMES = {
+    "english": "en", "spanish": "es", "hindi": "hi", "french": "fr", "german": "de", "italian": "it",
+    "portuguese": "pt", "japanese": "ja", "korean": "ko", "chinese": "zh", "arabic": "ar",
+    "russian": "ru", "turkish": "tr", "dutch": "nl", "polish": "pl", "ukrainian": "uk",
+    "vietnamese": "vi", "indonesian": "id", "thai": "th", "bengali": "bn", "urdu": "ur", "tamil": "ta",
+    "telugu": "te", "marathi": "mr", "gujarati": "gu", "punjabi": "pa", "persian": "fa", "hebrew": "he",
+    "greek": "el", "swedish": "sv", "danish": "da", "norwegian": "no", "finnish": "fi", "czech": "cs",
+    "romanian": "ro", "hungarian": "hu", "malay": "ms", "tagalog": "tl", "swahili": "sw", "catalan": "ca",
+}
 
 
 def load_translator():
     import ctranslate2
     from transformers import AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained("facebook/nllb-200-distilled-600M", src_lang="eng_Latn")
+    tok = AutoTokenizer.from_pretrained("facebook/nllb-200-distilled-600M")
     tr = ctranslate2.Translator(os.path.join(MODELS, "nllb-600m-ct2"), device="cpu", compute_type="int8")
 
-    def translate(text, tgt=DEFAULT_LANG):
-        src = tok.convert_ids_to_tokens(tok.encode(text))
-        res = tr.translate_batch([src], target_prefix=[[tgt]], beam_size=2, max_decoding_length=200)
-        out = res[0].hypotheses[0][1:]
-        return tok.decode(tok.convert_tokens_to_ids(out), skip_special_tokens=True)
+    def translate(text, tgt=DEFAULT_LANG, src_lang="eng_Latn"):
+        # NLLB tends to drop later sentences of a multi-sentence input, so translate each one.
+        tok.src_lang = src_lang
+        parts = [p for p in re.split(r"(?<=[.!?。！？])\s+", text) if p.strip()] or [text]
+        batch = [tok.convert_ids_to_tokens(tok.encode(p)) for p in parts]
+        res = tr.translate_batch(batch, target_prefix=[[tgt]] * len(batch), beam_size=2, max_decoding_length=200)
+        outs = [tok.decode(tok.convert_tokens_to_ids(r.hypotheses[0][1:]), skip_special_tokens=True) for r in res]
+        return " ".join(outs)
 
     return translate
 
@@ -133,17 +174,27 @@ def main():
             continue
         silent = 0
         t0 = time.time()
-        text = transcribe(chunk, prompt)
+        text, lang = transcribe(chunk, prompt, source())
         t1 = time.time()
         if not text:
             log(f"(no words, peak {peak:.2f})")
             continue
-        out = translate(text, target())
-        t2 = time.time()
+        tgt, src = target(), NLLB.get(lang)
         uid += 1
         prompt = text[-200:]
-        feed.write(json.dumps({"id": uid, "original": text, "translation": out, "final": True}, ensure_ascii=False) + "\n")
-        log(f"[asr {t1 - t0:.1f}s, mt {t2 - t1:.1f}s] {text}  ->  {out}")
+        if src == tgt:
+            # Already in the target language: show it as the caption, no original line.
+            rec = {"id": uid, "original": "", "translation": text, "final": True}
+            out = "(same language)"
+        elif src is None:
+            rec = {"id": uid, "original": "", "translation": text, "final": True}
+            out = f"(no translator for '{lang}')"
+        else:
+            out = translate(text, tgt, src)
+            rec = {"id": uid, "original": text, "translation": out, "final": True}
+        t2 = time.time()
+        feed.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        log(f"[{lang}->{tgt} asr {t1 - t0:.1f}s, mt {t2 - t1:.1f}s] {text}  ->  {out}")
 
 
 if __name__ == "__main__":
