@@ -68,7 +68,7 @@ without a smarter streaming strategy (incremental encoder, shorter window, or de
 
 - Linking whisper.cpp, llama.cpp (both bundle ggml) and sherpa-onnx (static ONNX Runtime) into one binary
   crashed the sherpa backends (`munmap_chunk(): invalid pointer`). subtext-bench now has cargo features
-  `sherpa`, `whisper` and `mt` (all on by default); the race built one binary per family. The app must
+  `sherpa`, `whisper` and `mt` (all off by default); the race built one binary per family. The app must
   avoid shipping two ggml copies in one process: pick one runtime per process, or run ASR and MT in
   separate processes.
 - The whisper backend reloads the model per clip in the bench (`build_stages` per clip). Load time is
@@ -87,7 +87,7 @@ python3 bench/datasets/edacc.py --limit 300
 # race60.jsonl: shuffle each manifest.jsonl with Python random.Random(7) and keep 60 lines
 export SHERPA_ONNX_ARCHIVE_DIR=$PWD/bench/models/.sherpa-lib ORT_DYLIB_PATH=/path/to/libonnxruntime.so
 export SUBTEXT_MODELS=bench/models SUBTEXT_THREADS=4
-cargo build --release -p subtext-bench --no-default-features --features sherpa   # or whisper
+cargo build --release -p subtext-bench --features sherpa   # or whisper
 SUBTEXT_DECODE_INTERVAL_MS=3600000 target/release/subtext-bench run \
   --manifest bench/data/edacc/race60.jsonl --backend parakeet-v3 --out bench/results/parakeet-edacc.json
 ```

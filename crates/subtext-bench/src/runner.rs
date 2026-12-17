@@ -13,7 +13,15 @@ use subtext_fakes::{DictionaryTranslator, EnergyGate, MemorySink, ScriptedTransc
 /// Names accepted by `--backend`.
 /// A `+gate` suffix swaps the speech gate: `fake+silero` uses [`subtext_ears::SileroGate`]
 /// (needs ONNX Runtime, see crates/subtext-ears/scripts/fetch-ort.sh) instead of `EnergyGate`.
-pub const BACKENDS: &[&str] = &["fake", "fake+silero", "moonshine-base", "parakeet-v3", "qwen3-asr-0.6b", "whisper-turbo", "whisper-small"];
+pub const BACKENDS: &[&str] = &[
+    "fake",
+    "fake+silero",
+    "moonshine-base",
+    "parakeet-v3",
+    "qwen3-asr-0.6b",
+    "whisper-turbo",
+    "whisper-small",
+];
 
 pub fn build_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfig)> {
     match backend {

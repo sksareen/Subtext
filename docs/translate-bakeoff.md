@@ -56,7 +56,7 @@ About 20 sentences per direction, so single-direction gaps under about 3 points 
 crates/subtext-translate/scripts/fetch-models.sh bench/models/translate
 python3 bench/datasets/fleurs_mt.py --out-dir bench/data/fleurs_mt
 export SUBTEXT_TRANSLATE_MODELS=bench/models/translate ORT_DYLIB_PATH=/path/to/libonnxruntime.so SUBTEXT_THREADS=4
-cargo build --release -p subtext-bench --no-default-features --features mt
+cargo build --release -p subtext-bench --features mt
 target/release/subtext-bench translate --pairs bench/data/fleurs_mt/pairs.jsonl --backend hymt2 --limit 360 --out bench/results/mt-hymt2.json
 ```
 
