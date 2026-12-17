@@ -38,3 +38,12 @@ Percent unless noted. Scoring text goes through `normalize` (lowercase, punctuat
 ## The gate
 
 `compare BASE NEW` reads `bench/thresholds.json` (override with `--thresholds`). Each gated metric has a noise band, absolute (`abs`) or relative to the base value (`rel`); the metric regresses when it gets worse by more than the band (`higher_is_better` flips the direction, used for chrF). Ungated metrics, such as `rtf`, are informational. A gated metric that disappears from the new scorecard is a regression. Exit code 1 on any regression. After an intentional change, regenerate `bench/baseline/fake.json` and commit it with the change.
+
+## Translation eval (text only)
+
+```sh
+python3 bench/datasets/fleurs_mt.py --out-dir /home/user/subtext/bench/data/fleurs_mt   # pairs.jsonl
+subtext-bench translate --pairs bench/data/fleurs_mt/pairs.jsonl --backend hymt2|nllb [--limit N] [--out FILE]
+```
+
+Prints chrF per direction and overall plus per-sentence latency. `--out` saves a normal scorecard (`metrics.chrf`, `chrf_<src>-<tgt>`, `tr_lat_p50/p95/max/mean`), so `compare BASE NEW` gates `chrf` unchanged; hypotheses go to `FILE.hyp.jsonl`. Env: `SUBTEXT_THREADS` (default 4), `SUBTEXT_TRANSLATE_MODELS`, `ORT_DYLIB_PATH` (nllb). Use a `--release` build for timing.

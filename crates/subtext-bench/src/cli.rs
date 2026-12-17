@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! subtext-bench run --manifest PATH --backend NAME [--limit N] [--out FILE] [--quick]
+//! subtext-bench translate --pairs PATH --backend hymt2|nllb [--limit N] [--out FILE]
 //! subtext-bench compare BASE.json NEW.json [--thresholds PATH]
 //! subtext-bench render SCORECARD.json
 //! subtext-bench make-golden --out DIR
@@ -18,6 +19,7 @@ use subtext_core::{Error, Result};
 
 const USAGE: &str = "usage:
   subtext-bench run --manifest PATH --backend NAME [--limit N] [--out FILE] [--quick]
+  subtext-bench translate --pairs PATH --backend hymt2|nllb [--limit N] [--out FILE]   (text-only chrF eval)
   subtext-bench compare BASE.json NEW.json [--thresholds PATH]   (default bench/thresholds.json)
   subtext-bench render SCORECARD.json
   subtext-bench make-golden --out DIR";
@@ -84,6 +86,7 @@ fn dispatch(args: &[String]) -> Result<i32> {
     match cmd.as_str() {
         "run" => cmd_run(rest),
         "compare" => cmd_compare(rest),
+        "translate" => cmd_translate(rest),
         "render" => {
             let a = parse(rest, &[], &[])?;
             let path = a
@@ -143,6 +146,26 @@ fn cmd_run(args: &[String]) -> Result<i32> {
         print!("{}", card.to_markdown());
         println!("\n{}", card.quick_line());
     }
+    Ok(0)
+}
+
+fn cmd_translate(args: &[String]) -> Result<i32> {
+    let a = parse(args, &["pairs", "backend", "limit", "out"], &[])?;
+    let limit = a
+        .options
+        .get("limit")
+        .map(|v| {
+            v.parse::<usize>()
+                .map_err(|_| Error::Config(format!("--limit expects a number, got '{v}'")))
+        })
+        .transpose()?;
+    let card = crate::translate::run_translate(
+        a.require("pairs")?,
+        a.require("backend")?,
+        limit,
+        a.options.get("out").map(String::as_str),
+    )?;
+    print!("{}", crate::translate::report(&card));
     Ok(0)
 }
 
