@@ -47,7 +47,7 @@ State lives in `~/.subtext` (`SUBTEXT_HOME`), models in `~/.subtext/models` (`SU
 
 ## Latency
 
-`live.py` logs each caption's latency and prints p50 / p95 when you stop it:
+`live.py` logs each caption's latency and prints p50 / p95 in milliseconds when you stop it:
 
 - **first words**: speech starts until its first words are on screen,
 - **first translation**: speech starts until translated words are on screen,
@@ -61,9 +61,9 @@ SUBTEXT_EARS_CMD="python replay.py talk.wav" uv run python live.py   # 16 kHz mo
 
 | | v0.1 (M2 Air) | v0.2 (4 vCPU cloud Xeon, no GPU) |
 |---|---|---|
-| First words on screen | 3.9 s average, 5.9 s worst (wait for the 4 s chunk, then 1.7 s whisper + 0.2 s NLLB) | 0.6 s p50, 1.0 s p95 |
-| First translation | same as above | 0.9 s p50, 3.3 s p95 |
-| Final after speech ends | 0 to 5.9 s depending on where the chunk boundary fell | 1.5 s p50, 3.3 s p95 |
+| First words on screen | 3,900 ms average, 5,900 ms worst (wait for the 4 s chunk, then 1,700 ms whisper + 200 ms NLLB) | 630 ms p50, 1,020 ms p95 |
+| First translation | same as above | 920 ms p50, 3,340 ms p95 |
+| Final after speech ends | 0 to 5,900 ms depending on where the chunk boundary fell | 1,480 ms p50, 3,290 ms p95 |
 
 v0.2 was measured on 22 LibriSpeech utterances (2.6 min, English to Spanish) on a 4-core cloud CPU where
 speech, translation and drafts compete for the same cores, so the tail is CPU starvation. Run it on the Mac for real numbers.

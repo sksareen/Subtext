@@ -431,8 +431,8 @@ def main():
         tr_lat.append(tl)
         final_lat.append(fl)
         log(
-            f"[{utt.lang}->{target()} {utt.engine}: words on screen {dl:.2f}s after speech start, "
-            f"translated {tl:.2f}s, final {fl:.2f}s after speech end] {text}  ->  {out}"
+            f"[{utt.lang}->{target()} {utt.engine}: words on screen {dl * 1000:.0f} ms after speech start, "
+            f"translated {tl * 1000:.0f} ms, final {fl * 1000:.0f} ms after speech end] {text}  ->  {out}"
         )
 
     mt = Translator(translate, feed, on_final)
@@ -662,9 +662,9 @@ def main():
         if first_lat:
             log(
                 f"latency over {len(first_lat)} utterances (p50 / p95): "
-                f"first words {pct(first_lat, 50):.2f}s / {pct(first_lat, 95):.2f}s, "
-                f"first translation {pct(tr_lat, 50):.2f}s / {pct(tr_lat, 95):.2f}s, "
-                f"final after speech end {pct(final_lat, 50):.2f}s / {pct(final_lat, 95):.2f}s"
+                f"first words {pct(first_lat, 50) * 1000:.0f} ms / {pct(first_lat, 95) * 1000:.0f} ms, "
+                f"first translation {pct(tr_lat, 50) * 1000:.0f} ms / {pct(tr_lat, 95) * 1000:.0f} ms, "
+                f"final after speech end {pct(final_lat, 50) * 1000:.0f} ms / {pct(final_lat, 95) * 1000:.0f} ms"
             )
         audio.proc.terminate()
 
