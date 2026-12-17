@@ -9,7 +9,9 @@ use crate::resample::ToMono16k;
 use crate::ring::{ring, RingConsumer, RingProducer};
 #[cfg(test)]
 use std::time::Duration;
-use subtext_core::{samples_to_duration, AudioFrame, AudioSource, Error, Result, SAMPLE_RATE};
+use subtext_core::{samples_to_duration, AudioFrame, AudioSource, Result, SAMPLE_RATE};
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use subtext_core::Error;
 
 #[cfg(target_os = "macos")]
 mod macos;
