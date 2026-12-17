@@ -48,7 +48,9 @@ pub fn load_pairs(path: &str) -> Result<Vec<Pair>> {
 
 pub fn make_translator(backend: &str) -> Result<Box<dyn Translator>> {
     match backend {
+        #[cfg(feature = "mt")]
         "hymt2" => Ok(Box::new(subtext_translate::HyMtTranslator::from_default()?)),
+        #[cfg(feature = "mt")]
         "nllb" => Ok(Box::new(subtext_translate::NllbTranslator::from_default()?)),
         other => Err(Error::Config(format!(
             "unknown translate backend '{other}' (available: {})",

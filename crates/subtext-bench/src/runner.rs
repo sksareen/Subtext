@@ -19,8 +19,11 @@ pub fn build_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfi
     match backend {
         "fake" => fake_stages(clip, Box::new(EnergyGate::default())),
         "fake+silero" => fake_stages(clip, Box::new(subtext_ears::SileroGate::new()?)),
+        #[cfg(feature = "whisper")]
         "whisper-turbo" => whisper_stages(clip, "ggml-large-v3-turbo-q5_0.bin", "whisper-turbo"),
+        #[cfg(feature = "whisper")]
         "whisper-small" => whisper_stages(clip, "ggml-small.bin", "whisper-small"),
+        #[cfg(feature = "sherpa")]
         name if subtext_speech::Model::from_backend_name(name).is_some() => sherpa_stages(name, clip),
         other => Err(Error::Config(format!(
             "unknown backend '{other}' (available: {})",
@@ -29,6 +32,7 @@ pub fn build_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfi
     }
 }
 
+#[cfg(feature = "whisper")]
 /// Whisper (whisper.cpp) + SileroGate + LocalAgreement + DictionaryTranslator + MemorySink.
 /// Model dir from SUBTEXT_MODELS (default bench/models), threads from SUBTEXT_THREADS (default 4).
 fn whisper_stages(clip: &Clip, model_file: &str, name: &str) -> Result<(Stages, PipelineConfig)> {
@@ -94,6 +98,7 @@ fn fake_stages(clip: &Clip, gate: Box<dyn SpeechGate>) -> Result<(Stages, Pipeli
     Ok((stages, config))
 }
 
+#[cfg(feature = "sherpa")]
 /// Real speech-to-text through sherpa-onnx (crates/subtext-speech): WavSource + SileroGate
 /// (EnergyGate when `SUBTEXT_GATE=energy`) + SherpaTranscriber + LocalAgreement +
 /// DictionaryTranslator (only with a target language) + MemorySink.
@@ -130,8 +135,24 @@ fn sherpa_stages(backend: &str, clip: &Clip) -> Result<(Stages, PipelineConfig)>
     Ok((stages, config))
 }
 
+/// `SUBTEXT_DECODE_INTERVAL_MS` overrides how often the pipeline re-decodes an open utterance.
+/// A very large value (e.g. 3600000) means one decode per utterance, which isolates accuracy and
+/// compute cost from streaming re-decode overhead.
+fn decode_interval_override() -> Result<Option<u64>> {
+    match std::env::var("SUBTEXT_DECODE_INTERVAL_MS") {
+        Ok(v) => v
+            .parse()
+            .map(Some)
+            .map_err(|_| Error::Config(format!("SUBTEXT_DECODE_INTERVAL_MS expects milliseconds, got '{v}'"))),
+        Err(_) => Ok(None),
+    }
+}
+
 pub fn run_clip(backend: &str, clip: &Clip) -> Result<ClipResult> {
-    let (stages, config) = build_stages(backend, clip)?;
+    let (stages, mut config) = build_stages(backend, clip)?;
+    if let Some(ms) = decode_interval_override()? {
+        config.decode_interval = Duration::from_millis(ms);
+    }
     let report = Pipeline::new(stages, config).run()?;
     Ok(score_clip(clip, &report))
 }
