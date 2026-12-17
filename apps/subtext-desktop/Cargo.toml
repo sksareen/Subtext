@@ -1,0 +1,23 @@
+[package]
+name = "subtext-desktop"
+description = "Subtext overlay renderer A: Tauri v2 transparent click-through caption window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+subtext-core.workspace = true
+subtext-fakes.workspace = true
+subtext-overlay-model.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["tray-icon"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder", "NSView", "NSPanel"] }
