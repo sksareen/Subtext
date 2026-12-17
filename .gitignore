@@ -4,3 +4,4 @@
 *.wav.part
 /apps/*/gen/
 /bench/models/
+*.whl
