@@ -63,7 +63,10 @@ impl Line {
         self.spans.iter().map(|s| s.text.as_str()).collect()
     }
     fn blank() -> Self {
-        Line { spans: vec![], opacity: 1.0 }
+        Line {
+            spans: vec![],
+            opacity: 1.0,
+        }
     }
 }
 
@@ -117,7 +120,12 @@ pub struct OverlayState {
 
 impl OverlayState {
     pub fn new(opts: OverlayOptions) -> Self {
-        Self { opts, utts: vec![], shown: 0, shrink_since: None }
+        Self {
+            opts,
+            utts: vec![],
+            shown: 0,
+            shrink_since: None,
+        }
     }
 
     pub fn options(&self) -> &OverlayOptions {
@@ -243,8 +251,16 @@ impl OverlayState {
         match &c.translation {
             Some(t) => words.extend(t.split_whitespace().map(|w| (w.to_string(), Style::Committed))),
             None => {
-                words.extend(c.original_committed.split_whitespace().map(|w| (w.to_string(), Style::Committed)));
-                words.extend(c.original_draft.split_whitespace().map(|w| (w.to_string(), Style::Draft)));
+                words.extend(
+                    c.original_committed
+                        .split_whitespace()
+                        .map(|w| (w.to_string(), Style::Committed)),
+                );
+                words.extend(
+                    c.original_draft
+                        .split_whitespace()
+                        .map(|w| (w.to_string(), Style::Draft)),
+                );
             }
         }
         wrap(&words, self.opts.max_width, &*self.opts.measure)
@@ -296,7 +312,10 @@ pub fn wrap(words: &[(String, Style)], max_width: f32, measure: &dyn Fn(&str) ->
     };
     let flush = |lines: &mut Vec<Line>, cur: &mut Vec<Span>, cur_text: &mut String| {
         if !cur.is_empty() {
-            lines.push(Line { spans: std::mem::take(cur), opacity: 1.0 });
+            lines.push(Line {
+                spans: std::mem::take(cur),
+                opacity: 1.0,
+            });
             cur_text.clear();
         }
     };
@@ -304,7 +323,11 @@ pub fn wrap(words: &[(String, Style)], max_width: f32, measure: &dyn Fn(&str) ->
     for (word, style) in words {
         let mut rest: &str = word;
         loop {
-            let candidate = if cur_text.is_empty() { rest.to_string() } else { format!("{cur_text} {rest}") };
+            let candidate = if cur_text.is_empty() {
+                rest.to_string()
+            } else {
+                format!("{cur_text} {rest}")
+            };
             if measure(&candidate) <= max_width {
                 push_word(&mut cur, rest, *style, !cur_text.is_empty());
                 cur_text = candidate;
@@ -317,7 +340,10 @@ pub fn wrap(words: &[(String, Style)], max_width: f32, measure: &dyn Fn(&str) ->
             // A single word too wide for an empty line: split it.
             let mut end = rest.char_indices().map(|(i, c)| i + c.len_utf8()).collect::<Vec<_>>();
             end.retain(|&e| measure(&rest[..e]) <= max_width);
-            let cut = end.last().copied().unwrap_or_else(|| rest.chars().next().map_or(0, |c| c.len_utf8()));
+            let cut = end
+                .last()
+                .copied()
+                .unwrap_or_else(|| rest.chars().next().map_or(0, |c| c.len_utf8()));
             let (head, tail) = rest.split_at(cut);
             push_word(&mut cur, head, *style, false);
             cur_text = head.to_string();

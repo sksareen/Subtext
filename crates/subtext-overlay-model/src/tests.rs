@@ -16,7 +16,11 @@ fn cap(id: u64, committed: &str, draft: &str, tr: Option<&str>) -> Caption {
 }
 
 fn opts(width: f32, original: bool) -> OverlayOptions {
-    OverlayOptions { max_width: width, show_original: original, ..Default::default() }
+    OverlayOptions {
+        max_width: width,
+        show_original: original,
+        ..Default::default()
+    }
 }
 
 fn texts(f: &Frame) -> Vec<String> {
@@ -36,8 +40,20 @@ fn committed_solid_and_draft_dim() {
     let f = s.frame(ms(10));
     assert_eq!(f.lines.len(), 1);
     let spans = &f.lines[0].spans;
-    assert_eq!(spans[0], Span { text: "hello there".into(), style: Style::Committed });
-    assert_eq!(spans[1], Span { text: " wor".into(), style: Style::Draft });
+    assert_eq!(
+        spans[0],
+        Span {
+            text: "hello there".into(),
+            style: Style::Committed
+        }
+    );
+    assert_eq!(
+        spans[1],
+        Span {
+            text: " wor".into(),
+            style: Style::Draft
+        }
+    );
     assert_eq!(Style::Committed.alpha(), 1.0);
     assert_eq!(Style::Draft.alpha(), 0.55);
 }
