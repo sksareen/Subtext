@@ -85,16 +85,35 @@ fn synthetic_speech_is_detected_with_padding() {
     audio.extend(&speech);
     audio.extend(noise(sr, 0.003)); // 1 s tail
     let ev = run(&mut g, &audio);
-    let starts: Vec<_> = ev.iter().filter_map(|e| if let SpeechEvent::Start(t) = e { Some(*t) } else { None }).collect();
-    let ends: Vec<_> = ev.iter().filter_map(|e| if let SpeechEvent::End(t) = e { Some(*t) } else { None }).collect();
+    let starts: Vec<_> = ev
+        .iter()
+        .filter_map(|e| if let SpeechEvent::Start(t) = e { Some(*t) } else { None })
+        .collect();
+    let ends: Vec<_> = ev
+        .iter()
+        .filter_map(|e| if let SpeechEvent::End(t) = e { Some(*t) } else { None })
+        .collect();
     eprintln!("starts {starts:?} ends {ends:?}");
     assert!(!starts.is_empty(), "speech not detected");
     assert_eq!(starts.len(), ends.len());
     // First detected start is near where the speech begins (1 s), not before the pad allows.
-    assert!(starts[0] >= Duration::from_millis(700) && starts[0] <= Duration::from_millis(1400), "{:?}", starts[0]);
+    assert!(
+        starts[0] >= Duration::from_millis(700) && starts[0] <= Duration::from_millis(1400),
+        "{:?}",
+        starts[0]
+    );
     let speech_end = Duration::from_secs_f64(1.0 + speech.len() as f64 / 16000.0);
     assert!(*ends.last().unwrap() >= speech_end - Duration::from_millis(500));
     // Speech audio is contiguous and covers most of the clip's speech.
-    let total: usize = ev.iter().map(|e| if let SpeechEvent::Speech(f) = e { f.samples.len() } else { 0 }).sum();
+    let total: usize = ev
+        .iter()
+        .map(|e| {
+            if let SpeechEvent::Speech(f) = e {
+                f.samples.len()
+            } else {
+                0
+            }
+        })
+        .sum();
     assert!(total as f64 > speech.len() as f64 * 0.6, "{total} vs {}", speech.len());
 }

@@ -116,7 +116,12 @@ fn main() {
     w.finalize().unwrap();
 
     let peak = all.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-    println!("wrote {} ({:.1} s, peak {:.3})", args.out, all.len() as f64 / 16000.0, peak);
+    println!(
+        "wrote {} ({:.1} s, peak {:.3})",
+        args.out,
+        all.len() as f64 / 16000.0,
+        peak
+    );
     let mut start = None;
     let mut n = 0;
     for e in &events {
@@ -124,7 +129,11 @@ fn main() {
             SpeechEvent::Start(t) => start = Some(*t),
             SpeechEvent::End(t) => {
                 n += 1;
-                println!("segment {n}: {:.2}s - {:.2}s", start.unwrap_or_default().as_secs_f64(), t.as_secs_f64());
+                println!(
+                    "segment {n}: {:.2}s - {:.2}s",
+                    start.unwrap_or_default().as_secs_f64(),
+                    t.as_secs_f64()
+                );
             }
             SpeechEvent::Speech(_) => {}
         }

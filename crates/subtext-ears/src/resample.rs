@@ -47,11 +47,8 @@ impl ToMono16k {
     /// Converts a block of interleaved samples; output may be empty while the resampler buffers.
     pub fn process(&mut self, interleaved: &[f32]) -> Result<Vec<f32>> {
         let ch = self.channels;
-        self.pending.extend(
-            interleaved
-                .chunks_exact(ch)
-                .map(|f| f.iter().sum::<f32>() / ch as f32),
-        );
+        self.pending
+            .extend(interleaved.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
         let Some(rs) = self.inner.as_mut() else {
             return Ok(std::mem::take(&mut self.pending));
         };

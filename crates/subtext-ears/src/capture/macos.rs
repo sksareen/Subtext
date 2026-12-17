@@ -13,7 +13,7 @@
 //! bundled app needs `NSAudioCaptureUsageDescription` in Info.plist. A bare CLI binary is
 //! attributed to the terminal app.
 //!
-//! This file has NEVER been run. Verification checklist (do on a Mac running 14.4 or later):
+//! Type-checks from Linux (`--target aarch64-apple-darwin`) but has NEVER been run. Verification checklist (do on a Mac running 14.4 or later):
 //!
 //! TODO(mac) 1. `cargo build -p subtext-ears --example ears-probe` compiles (objc2 binding names).
 //! TODO(mac) 2. `ears-probe --list` shows running audio apps with sensible names.
@@ -66,7 +66,10 @@ fn check(status: i32, what: &str) -> Result<()> {
         Err(Error::backend(
             "source",
             "coreaudio-tap",
-            format!("{what} failed: OSStatus {} (macOS 14.4+ and audio-capture permission required)", fourcc(status)),
+            format!(
+                "{what} failed: OSStatus {} (macOS 14.4+ and audio-capture permission required)",
+                fourcc(status)
+            ),
         ))
     }
 }
@@ -104,7 +107,8 @@ unsafe fn get<T>(object: AudioObjectID, selector: u32, qualifier: Option<&[u8]>,
 /// Reads a CFString property (the caller owns the returned +1 reference).
 unsafe fn get_string(object: AudioObjectID, selector: u32, what: &str) -> Result<String> {
     let ptr: *const NSString = get(object, selector, None, what)?;
-    let s = Retained::from_raw(ptr as *mut NSString).ok_or_else(|| Error::backend("source", "coreaudio-tap", format!("{what}: null string")))?;
+    let s = Retained::from_raw(ptr as *mut NSString)
+        .ok_or_else(|| Error::backend("source", "coreaudio-tap", format!("{what}: null string")))?;
     Ok(s.to_string())
 }
 
@@ -118,7 +122,9 @@ unsafe fn pid_to_object(pid: u32) -> Result<AudioObjectID> {
     )?;
     if id == 0 {
         // kAudioObjectUnknown: the process has not touched audio yet.
-        return Err(Error::Config(format!("process {pid} has no Core Audio process object (is it playing audio?)")));
+        return Err(Error::Config(format!(
+            "process {pid} has no Core Audio process object (is it playing audio?)"
+        )));
     }
     Ok(id)
 }
@@ -133,7 +139,15 @@ pub fn list_sources() -> Vec<SourceInfo> {
     let objects: Vec<AudioObjectID> = unsafe {
         let mut a = addr(kAudioHardwarePropertyProcessObjectList);
         let mut size = 0u32;
-        if AudioObjectGetPropertyDataSize(SYSTEM_OBJECT, NonNull::from(&mut a), 0, std::ptr::null(), NonNull::from(&mut size)) != 0 || size == 0 {
+        if AudioObjectGetPropertyDataSize(
+            SYSTEM_OBJECT,
+            NonNull::from(&mut a),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+        ) != 0
+            || size == 0
+        {
             return out;
         }
         let mut ids = vec![0 as AudioObjectID; size as usize / 4];
@@ -162,7 +176,13 @@ pub fn list_sources() -> Vec<SourceInfo> {
             .and_then(|a| a.localizedName())
             .map(|n| n.to_string())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| if bundle.is_empty() { format!("pid {pid}") } else { bundle.clone() });
+            .unwrap_or_else(|| {
+                if bundle.is_empty() {
+                    format!("pid {pid}")
+                } else {
+                    bundle.clone()
+                }
+            });
         out.push(SourceInfo {
             id: format!("pid:{pid}"),
             name,
@@ -200,7 +220,11 @@ unsafe extern "C-unwind" fn io_proc(
         c.scratch.reserve(frames * c.channels);
         for f in 0..frames {
             for b in bufs.iter().take(c.channels) {
-                let v = if b.mData.is_null() { 0.0 } else { *(b.mData as *const f32).add(f) };
+                let v = if b.mData.is_null() {
+                    0.0
+                } else {
+                    *(b.mData as *const f32).add(f)
+                };
                 c.scratch.push(v);
             }
         }
@@ -268,7 +292,9 @@ pub fn start(target: &Target, tx: RingProducer) -> Result<Guard> {
         let procs = NSArray::from_retained_slice(&processes);
         let desc = match target {
             Target::Process(_) => CATapDescription::initStereoMixdownOfProcesses(CATapDescription::alloc(), &procs),
-            Target::System => CATapDescription::initStereoGlobalTapButExcludeProcesses(CATapDescription::alloc(), &procs),
+            Target::System => {
+                CATapDescription::initStereoGlobalTapButExcludeProcesses(CATapDescription::alloc(), &procs)
+            }
         };
         let uuid = NSUUID::new();
         desc.setUUID(&uuid);
@@ -278,7 +304,10 @@ pub fn start(target: &Target, tx: RingProducer) -> Result<Guard> {
 
         // 2. Create the tap.
         let mut tap: AudioObjectID = 0;
-        check(AudioHardwareCreateProcessTap(Some(&desc), &mut tap), "AudioHardwareCreateProcessTap")?;
+        check(
+            AudioHardwareCreateProcessTap(Some(&desc), &mut tap),
+            "AudioHardwareCreateProcessTap",
+        )?;
         let mut cap = TapCapture {
             tap,
             aggregate: 0,
@@ -289,32 +318,71 @@ pub fn start(target: &Target, tx: RingProducer) -> Result<Guard> {
 
         let fmt: AudioStreamBasicDescription = get(tap, kAudioTapPropertyFormat, None, "read tap format")?;
         if fmt.mFormatFlags & FLOAT == 0 || fmt.mBitsPerChannel != 32 {
-            return Err(Error::backend("source", "coreaudio-tap", format!("unexpected tap format {fmt:?}; expected 32-bit float PCM")));
+            return Err(Error::backend(
+                "source",
+                "coreaudio-tap",
+                format!("unexpected tap format {fmt:?}; expected 32-bit float PCM"),
+            ));
         }
 
         // 3. Aggregate device holding the tap.
-        let out_dev: AudioObjectID = get(SYSTEM_OBJECT, kAudioHardwarePropertyDefaultSystemOutputDevice, None, "default output device")?;
+        let out_dev: AudioObjectID = get(
+            SYSTEM_OBJECT,
+            kAudioHardwarePropertyDefaultSystemOutputDevice,
+            None,
+            "default output device",
+        )?;
         let out_uid = get_string(out_dev, kAudioDevicePropertyDeviceUID, "output device UID")?;
         let agg_uid = NSUUID::new().UUIDString();
         let tap_entry = dict(vec![
             (kAudioSubTapUIDKey.to_str().unwrap(), any(uuid.UUIDString())),
-            (kAudioSubTapDriftCompensationKey.to_str().unwrap(), any(NSNumber::new_bool(true))),
+            (
+                kAudioSubTapDriftCompensationKey.to_str().unwrap(),
+                any(NSNumber::new_bool(true)),
+            ),
         ]);
-        let sub_entry = dict(vec![(kAudioSubDeviceUIDKey.to_str().unwrap(), any(NSString::from_str(&out_uid)))]);
+        let sub_entry = dict(vec![(
+            kAudioSubDeviceUIDKey.to_str().unwrap(),
+            any(NSString::from_str(&out_uid)),
+        )]);
         let agg = dict(vec![
-            (kAudioAggregateDeviceNameKey.to_str().unwrap(), any(NSString::from_str("Subtext capture"))),
+            (
+                kAudioAggregateDeviceNameKey.to_str().unwrap(),
+                any(NSString::from_str("Subtext capture")),
+            ),
             (kAudioAggregateDeviceUIDKey.to_str().unwrap(), any(agg_uid)),
-            (kAudioAggregateDeviceMainSubDeviceKey.to_str().unwrap(), any(NSString::from_str(&out_uid))),
-            (kAudioAggregateDeviceIsPrivateKey.to_str().unwrap(), any(NSNumber::new_bool(true))),
-            (kAudioAggregateDeviceIsStackedKey.to_str().unwrap(), any(NSNumber::new_bool(false))),
-            (kAudioAggregateDeviceTapAutoStartKey.to_str().unwrap(), any(NSNumber::new_bool(true))),
-            (kAudioAggregateDeviceSubDeviceListKey.to_str().unwrap(), any(NSArray::from_retained_slice(&[sub_entry]))),
-            (kAudioAggregateDeviceTapListKey.to_str().unwrap(), any(NSArray::from_retained_slice(&[tap_entry]))),
+            (
+                kAudioAggregateDeviceMainSubDeviceKey.to_str().unwrap(),
+                any(NSString::from_str(&out_uid)),
+            ),
+            (
+                kAudioAggregateDeviceIsPrivateKey.to_str().unwrap(),
+                any(NSNumber::new_bool(true)),
+            ),
+            (
+                kAudioAggregateDeviceIsStackedKey.to_str().unwrap(),
+                any(NSNumber::new_bool(false)),
+            ),
+            (
+                kAudioAggregateDeviceTapAutoStartKey.to_str().unwrap(),
+                any(NSNumber::new_bool(true)),
+            ),
+            (
+                kAudioAggregateDeviceSubDeviceListKey.to_str().unwrap(),
+                any(NSArray::from_retained_slice(&[sub_entry])),
+            ),
+            (
+                kAudioAggregateDeviceTapListKey.to_str().unwrap(),
+                any(NSArray::from_retained_slice(&[tap_entry])),
+            ),
         ]);
         // NSDictionary is toll-free bridged to CFDictionary.
         let cf: &CFDictionary = &*(Retained::as_ptr(&agg) as *const CFDictionary);
         let mut aggregate: AudioObjectID = 0;
-        check(AudioHardwareCreateAggregateDevice(cf, NonNull::from(&mut aggregate)), "AudioHardwareCreateAggregateDevice")?;
+        check(
+            AudioHardwareCreateAggregateDevice(cf, NonNull::from(&mut aggregate)),
+            "AudioHardwareCreateAggregateDevice",
+        )?;
         cap.aggregate = aggregate;
 
         // 4. IOProc.
@@ -327,7 +395,12 @@ pub fn start(target: &Target, tx: RingProducer) -> Result<Guard> {
         });
         cap.client = Box::into_raw(client);
         check(
-            AudioDeviceCreateIOProcID(aggregate, Some(io_proc), cap.client as *mut c_void, NonNull::from(&mut cap.proc_id)),
+            AudioDeviceCreateIOProcID(
+                aggregate,
+                Some(io_proc),
+                cap.client as *mut c_void,
+                NonNull::from(&mut cap.proc_id),
+            ),
             "AudioDeviceCreateIOProcID",
         )?;
         check(AudioDeviceStart(aggregate, cap.proc_id), "AudioDeviceStart")?;

@@ -50,9 +50,13 @@ fn samples_of(d: Duration) -> usize {
 enum State {
     Idle,
     /// Speech seen at window index `since` (in samples) but not yet long enough.
-    Pending { since: usize },
+    Pending {
+        since: usize,
+    },
     /// Utterance open; `silence_from` is the sample where the current quiet run began.
-    Open { silence_from: Option<usize> },
+    Open {
+        silence_from: Option<usize>,
+    },
 }
 
 /// Silero-style state machine over a [`VadModel`].
@@ -454,9 +458,14 @@ mod tests {
     fn flush_closes_open_utterance_with_partial_window() {
         let mut g = VadGate::with_model("s", Script(vec![0.9; 12].into()), GateConfig::default());
         let mut ev = Vec::new();
-        ev.extend(g.push(&AudioFrame::new(Duration::ZERO, vec![0.1; WINDOW * 12 + 100])).unwrap());
+        ev.extend(
+            g.push(&AudioFrame::new(Duration::ZERO, vec![0.1; WINDOW * 12 + 100]))
+                .unwrap(),
+        );
         ev.extend(g.flush().unwrap());
-        let SpeechEvent::End(t) = ev.last().unwrap() else { panic!() };
+        let SpeechEvent::End(t) = ev.last().unwrap() else {
+            panic!()
+        };
         assert_eq!(*t, Duration::from_secs_f64((WINDOW * 12 + 100) as f64 / 16000.0));
         assert!(g.flush().unwrap().is_empty());
     }
@@ -474,7 +483,10 @@ mod tests {
         while pos < total {
             let n = 333.min(total - pos);
             let samples: Vec<f32> = (pos..pos + n).map(|i| ((i / WINDOW) + 1) as f32 / 1000.0).collect();
-            b.extend(g.push(&AudioFrame::new(Duration::from_secs_f64(pos as f64 / 16000.0), samples)).unwrap());
+            b.extend(
+                g.push(&AudioFrame::new(Duration::from_secs_f64(pos as f64 / 16000.0), samples))
+                    .unwrap(),
+            );
             pos += n;
         }
         b.extend(g.flush().unwrap());

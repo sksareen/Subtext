@@ -9,9 +9,9 @@ use crate::resample::ToMono16k;
 use crate::ring::{ring, RingConsumer, RingProducer};
 #[cfg(test)]
 use std::time::Duration;
-use subtext_core::{samples_to_duration, AudioFrame, AudioSource, Result, SAMPLE_RATE};
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use subtext_core::Error;
+use subtext_core::{samples_to_duration, AudioFrame, AudioSource, Result, SAMPLE_RATE};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -154,7 +154,6 @@ fn start_platform(target: &Target, tx: RingProducer) -> Result<Guard> {
         "audio capture is only implemented for macOS and Windows".into(),
     ))
 }
-
 
 #[cfg(test)]
 mod tests {
