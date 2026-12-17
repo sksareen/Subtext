@@ -10,18 +10,20 @@ rust-version.workspace = true
 name = "subtext_ears"
 
 [features]
-# ONNX Runtime is loaded at run time from ORT_DYLIB_PATH (or the system path).
-# Enable `ort-download` to have the `ort` crate fetch and link a prebuilt runtime instead
-# (needs network access to pyke.io at build time; this is what a Mac release build wants).
-default = []
+# Default: ONNX Runtime is loaded at run time from ORT_DYLIB_PATH (or the system path).
+# For a Mac release build use `--no-default-features --features ort-download`, which has the
+# `ort` crate fetch and link a prebuilt runtime (needs network access to pyke.io at build time).
+default = ["ort-dynamic"]
+ort-dynamic = ["ort/load-dynamic", "dep:libloading"]
 ort-download = ["ort/download-binaries", "ort/tls-native"]
 # ScreenCaptureKit audio fallback for macOS (see src/capture/macos.rs TODO list).
 screencapturekit = []
 
 [dependencies]
 subtext-core.workspace = true
-ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-22"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-22"] }
 rubato = "1.0"
+libloading = { version = "0.9", optional = true }
 hound.workspace = true
 audioadapter-buffers = "2"
 

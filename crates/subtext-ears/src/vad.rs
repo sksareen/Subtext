@@ -210,6 +210,13 @@ const SILERO_ONNX: &[u8] = include_bytes!("../models/silero_vad.onnx");
 /// The v5+ model wants the last 64 samples of the previous window prepended.
 const CONTEXT: usize = 64;
 
+#[cfg(all(feature = "ort-dynamic", target_os = "windows"))]
+const ORT_DEFAULT_LIB: &str = "onnxruntime.dll";
+#[cfg(all(feature = "ort-dynamic", target_os = "macos"))]
+const ORT_DEFAULT_LIB: &str = "libonnxruntime.dylib";
+#[cfg(all(feature = "ort-dynamic", not(any(target_os = "windows", target_os = "macos"))))]
+const ORT_DEFAULT_LIB: &str = "libonnxruntime.so";
+
 /// Silero VAD v5/v6 through ONNX Runtime.
 ///
 /// Inputs: `input` f32 [1, 64+512], `state` f32 [2, 1, 128], `sr` i64 scalar.
@@ -230,6 +237,23 @@ fn ort_err(e: impl std::fmt::Display) -> Error {
 
 impl SileroModel {
     pub fn new() -> Result<Self> {
+        // ort deadlocks its own OnceLock when the dylib is missing (its error path needs the
+        // library), so probe the file first and only then hand it to ort.
+        #[cfg(feature = "ort-dynamic")]
+        {
+            let path = std::env::var("ORT_DYLIB_PATH")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ORT_DEFAULT_LIB.to_string());
+            // SAFETY: loading ONNX Runtime runs its initialisers; we load the same library ort will.
+            let lib = unsafe { libloading::Library::new(&path) }
+                .map_err(|e| ort_err(format!("cannot load ONNX Runtime from `{path}`: {e}")))?;
+            // SAFETY: only checks that the symbol exists.
+            unsafe { lib.get::<unsafe extern "C" fn()>(b"OrtGetApiBase") }
+                .map_err(|e| ort_err(format!("`{path}` is not ONNX Runtime: {e}")))?;
+            drop(lib);
+            ort::init_from(&path).map_err(ort_err)?;
+        }
         let build = || -> std::result::Result<ort::session::Session, Box<dyn std::error::Error>> {
             let mut b = ort::session::Session::builder()?;
             b = b.with_intra_threads(1)?;

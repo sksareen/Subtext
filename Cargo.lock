@@ -726,6 +726,7 @@ dependencies = [
  "audioadapter-buffers",
  "core-foundation",
  "hound",
+ "libloading",
  "objc2",
  "objc2-core-audio",
  "objc2-core-audio-types",
