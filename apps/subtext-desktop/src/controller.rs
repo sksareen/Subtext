@@ -81,7 +81,11 @@ impl Controller {
         let gen = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared.running.store(true, Ordering::SeqCst);
         let (app, shared) = (self.app.clone(), self.shared.clone());
-        thread::spawn(move || run_demo(app, shared, gen));
+        if let Ok(path) = std::env::var("SUBTEXT_FEED") {
+            thread::spawn(move || run_feed(app, shared, gen, path));
+        } else {
+            thread::spawn(move || run_demo(app, shared, gen));
+        }
     }
 
     pub fn stop(&self) {
@@ -156,5 +160,47 @@ fn run_demo(app: AppHandle, shared: Arc<Shared>, generation: u64) {
         let _ = Pipeline::new(stages, config).run();
         i += 1;
         thread::sleep(Duration::from_millis(1500));
+    }
+}
+
+/// Local live-demo hack: tail a JSON-lines file written by an external pipeline.
+/// Each line: {"id": 1, "original": "...", "translation": "...", "final": true}
+fn run_feed(app: AppHandle, shared: Arc<Shared>, generation: u64, path: String) {
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
+    if std::env::var("SUBTEXT_SHOW_ORIGINAL").is_ok() {
+        shared.state.lock().unwrap().set_show_original(true);
+    }
+    let file = loop {
+        match std::fs::OpenOptions::new().read(true).open(&path) {
+            Ok(f) => break f,
+            Err(_) => thread::sleep(Duration::from_millis(200)),
+        }
+    };
+    let mut reader = BufReader::new(file);
+    let _ = reader.seek(SeekFrom::End(0));
+    let mut line = String::new();
+    while shared.generation.load(Ordering::SeqCst) == generation {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => thread::sleep(Duration::from_millis(50)),
+            Ok(_) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                    continue;
+                };
+                let is_final = v["final"].as_bool().unwrap_or(true);
+                let original = v["original"].as_str().unwrap_or("").to_string();
+                let caption = Caption {
+                    utterance_id: v["id"].as_u64().unwrap_or(0),
+                    original_committed: if is_final { original.clone() } else { String::new() },
+                    original_draft: if is_final { String::new() } else { original },
+                    translation: v["translation"].as_str().map(|s| s.to_string()),
+                    is_final,
+                    stream_time: shared.now(),
+                };
+                let now = shared.now();
+                shared.state.lock().unwrap().apply(&caption, now);
+                shared.emit(&app);
+            }
+        }
     }
 }

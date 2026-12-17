@@ -43,8 +43,37 @@ fn main() {
             let size_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
                 sizes.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
             let size_menu = Submenu::with_items(app, "Caption size", true, &size_refs)?;
+            // Live-demo hack: target language picker, written to SUBTEXT_LANG_FILE for the pipeline.
+            const LANGS: [(&str, &str); 12] = [
+                ("spa_Latn", "Spanish"),
+                ("hin_Deva", "Hindi"),
+                ("fra_Latn", "French"),
+                ("deu_Latn", "German"),
+                ("ita_Latn", "Italian"),
+                ("por_Latn", "Portuguese"),
+                ("jpn_Jpan", "Japanese"),
+                ("kor_Hang", "Korean"),
+                ("zho_Hans", "Chinese"),
+                ("arb_Arab", "Arabic"),
+                ("rus_Cyrl", "Russian"),
+                ("tur_Latn", "Turkish"),
+            ];
+            let lang_file = std::env::var("SUBTEXT_LANG_FILE").ok();
+            let current = lang_file
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| "spa_Latn".into());
+            let langs = LANGS.map(|(code, label)| {
+                CheckMenuItem::with_id(app, format!("lang-{code}"), label, true, code == current, None::<&str>)
+            });
+            let langs = langs.into_iter().collect::<Result<Vec<_>, _>>()?;
+            let lang_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
+                langs.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
+            let lang_menu = Submenu::with_items(app, "Translate to", true, &lang_refs)?;
             let quit = PredefinedMenuItem::quit(app, Some("Quit Subtext"))?;
-            let menu = Menu::with_items(app, &[&toggle, &original, &size_menu, &quit])?;
+            let menu = Menu::with_items(app, &[&lang_menu, &toggle, &original, &size_menu, &quit])?;
+            let langs_c = langs.clone();
 
             let (toggle_c, original_c, sizes_c, ctl_c) = (toggle.clone(), original.clone(), sizes.clone(), ctl.clone());
             let mut tray =
@@ -59,6 +88,14 @@ fn main() {
                         "original" => {
                             let on = original_c.is_checked().unwrap_or(false);
                             ctl_c.set_show_original(on);
+                        }
+                        id if id.starts_with("lang-") => {
+                            for item in &langs_c {
+                                let _ = item.set_checked(item.id().as_ref() == id);
+                            }
+                            if let Some(p) = &lang_file {
+                                let _ = std::fs::write(p, &id[5..]);
+                            }
                         }
                         id if id.starts_with("size-") => {
                             let key = &id[5..];

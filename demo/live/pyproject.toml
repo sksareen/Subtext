@@ -1,0 +1,16 @@
+[project]
+name = "subtext-live"
+version = "0.1.0"
+description = "Subtext v0.1 live caption pipeline (whisper.cpp + NLLB-200, fully local)"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "numpy",
+  "ctranslate2>=4.4",
+  "transformers>=4.44,<5",
+  "sentencepiece",
+  "huggingface_hub",
+]
+
+[dependency-groups]
+# Only needed once, to convert NLLB-200 to CTranslate2 (scripts/setup.sh).
+convert = ["torch"]
