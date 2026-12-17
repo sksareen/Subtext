@@ -19,6 +19,7 @@ subtext-fakes.workspace = true
 subtext-ears.workspace = true
 subtext-speech.workspace = true
 subtext-whisper.workspace = true
+subtext-translate.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
