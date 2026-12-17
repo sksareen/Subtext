@@ -1,0 +1,19 @@
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+body {
+  --font-size: 28px;
+  display: flex; align-items: flex-end; justify-content: center;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: var(--font-size);
+  -webkit-user-select: none; user-select: none; cursor: default;
+}
+body.size-s { --font-size: 22px; }
+body.size-m { --font-size: 28px; }
+body.size-l { --font-size: 36px; }
+#pill {
+  box-sizing: border-box; max-width: 100%; margin-bottom: 8px; padding: 10px 22px;
+  border-radius: 16px; background: rgba(12, 12, 14, 0.72);
+  color: #fff; text-align: center; line-height: 1.3; font-weight: 600;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 8px rgba(0, 0, 0, 0.6);
+}
+.line { white-space: pre; min-height: 1.3em; }
+.line .original { font-size: 0.65em; font-weight: 500; }
