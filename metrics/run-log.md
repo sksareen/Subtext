@@ -23,3 +23,22 @@ regression, passes on a clean rerun).
 Gate 1 baseline (fake backend, golden clips):
 `quick-eval wer=0.00% wer_accent_worst=0.00% lat_p95=1.22s flicker=48.8% halluc_per_h=0.0 rtf=0.00`
 (Flicker is high on purpose: the fake transcriber misspells each newest word once to exercise the stabilizer.)
+
+## Phase 2a: Bake-offs, Ears and Overlay (week 1, part 1)
+
+Started 2026-12-16 23:51 UTC, merged and green locally 00:10 UTC (about 19 minutes wall time).
+Speech and Translate need model downloads, which this sandbox blocks; they move to a new thread
+on the subtext cloud environment.
+
+| Swarm / role | Model | Work | Tokens | Tool calls | Wall time |
+| --- | --- | --- | --- | --- | --- |
+| Orchestrator | Opus 5.5 | Briefs, merges, CI fixes, environment setup | not measured | about 15 | whole phase |
+| Ears worker | Sonnet 5.5 | Silero VAD gate (ort), resampler, ring buffer, macOS process tap, Windows WASAPI loopback, ears-probe | 178,124 | 56 | 14 min 32 s |
+| Overlay worker | Sonnet 5.5 | Overlay view-model, Tauri 2 app (renderer A), winit + softbuffer renderer B, bake-off doc | 119,766 | 19 | 8 min 50 s |
+| **Workers total** | | | **297,890** | **75** | |
+
+Running total, workers only: 553,090 tokens across 4 worker runs.
+
+Output: 101 tests passing on Linux, clippy clean. macOS and Windows capture and the macOS overlay
+code type-check but have not run on real hardware yet (checklists in src/capture/macos.rs,
+src/capture/windows.rs and docs/overlay-bakeoff.md).
