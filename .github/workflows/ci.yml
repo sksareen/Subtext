@@ -32,6 +32,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # rust-cache restores target/sherpa-onnx-prebuilt without its static libraries, and
+      # sherpa-onnx-sys then trusts the empty directory and fails to link. Let it re-extract.
+      - name: Drop cached sherpa-onnx prebuilt libs
+        shell: bash
+        run: rm -rf target/sherpa-onnx-prebuilt
+
       - name: Format check
         run: cargo fmt --all --check
 
