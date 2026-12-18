@@ -235,8 +235,9 @@ mod system {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("subtext-say-{}-{n}.wav", std::process::id()));
         let rate = (185.0 * speed).round() as u32; // words per minute; ~185 is the voices' natural pace
-        let status = Command::new("say")
-            .arg("-v")
+                                                   // Low CPU priority: the voice must never slow the captions it reads.
+        let status = Command::new("/usr/bin/nice")
+            .args(["-n", "15", "say", "-v"])
             .arg(&voice)
             .arg("-r")
             .arg(rate.to_string())

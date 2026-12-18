@@ -302,6 +302,21 @@ impl Mt {
                     }
                 }
             }
+            if is_final && ctx.source() == "auto" {
+                // The language check heard only the start of the caption ("Buenas tardes" came back
+                // as English). A long final transcript in a clearly different language overrules it.
+                if let Some(l) = langs::lang_from_text_sure(&text) {
+                    let mut st = sh.st.lock().unwrap();
+                    if st.lang.as_deref() != Some(l) && parakeet_speaks(l) == (st.engine != Some(Engine::Qwen)) {
+                        log(format!(
+                            "language: {} -> {l} from the final transcript",
+                            st.lang.as_deref().unwrap_or("?")
+                        ));
+                        st.lang = Some(l.to_string());
+                        *ctx.sticky.lock().unwrap() = Some(l.to_string());
+                    }
+                }
+            }
             let tgt = ctx.target();
             let (lang, newest) = {
                 let st = sh.st.lock().unwrap();

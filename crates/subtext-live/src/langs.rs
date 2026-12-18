@@ -158,10 +158,20 @@ pub fn lang_from_script(text: &str) -> Option<&'static str> {
 /// (whatlang). Qwen3-ASR does not always name the language, and Latin or Cyrillic script alone
 /// cannot tell Spanish from English.
 pub fn lang_from_text(text: &str) -> Option<&'static str> {
+    text_lang(text, 8, false)
+}
+
+/// Like `lang_from_text`, but only for a long transcript whose language whatlang is sure of: used
+/// to overrule a language check that heard just the first second or two of a caption.
+pub fn lang_from_text_sure(text: &str) -> Option<&'static str> {
+    text_lang(text, 30, true)
+}
+
+fn text_lang(text: &str, min_letters: usize, sure: bool) -> Option<&'static str> {
     if let Some(l) = lang_from_script(text) {
         return Some(l);
     }
-    if text.chars().filter(|c| c.is_alphabetic()).count() < 8 {
+    if text.chars().filter(|c| c.is_alphabetic()).count() < min_letters {
         return None;
     }
     const ISO3: &[(&str, &str)] = &[
@@ -200,8 +210,87 @@ pub fn lang_from_text(text: &str) -> Option<&'static str> {
         let allow = ISO3.iter().filter_map(|(c, _)| whatlang::Lang::from_code(*c)).collect();
         whatlang::Detector::with_allowlist(allow)
     });
-    let code = det.detect(text)?.lang().code();
+    let info = det.detect(text)?;
+    let code = info.lang().code();
+    if matches!(code, "spa" | "por" | "ita") {
+        // Trigrams mix up Spanish, Portuguese and Italian on short lines; their small words don't.
+        let (lang, margin) = romance(text);
+        return (!sure || margin >= 2).then_some(lang).flatten();
+    }
+    if sure && info.confidence() < 0.5 {
+        return None;
+    }
     ISO3.iter().find(|(c, _)| *c == code).map(|(_, w)| *w)
+}
+
+/// Spanish, Portuguese or Italian by function words and letters only one of them uses, with the
+/// winning margin. `None` when nothing tells them apart.
+fn romance(text: &str) -> (Option<&'static str>, i32) {
+    const WORDS: [(&str, &[&str]); 3] = [
+        (
+            "es",
+            &[
+                "el", "los", "las", "y", "es", "por", "con", "para", "una", "mis", "muy", "del", "al", "pero", "como",
+                "está", "hoy", "señor", "usted", "tardes", "buenas", "yo", "nosotros",
+            ],
+        ),
+        (
+            "pt",
+            &[
+                "o", "os", "as", "e", "é", "em", "um", "uma", "do", "da", "dos", "das", "não", "com", "você", "muito",
+                "no", "na", "mas", "isso", "eu", "nós", "obrigado", "boa",
+            ],
+        ),
+        (
+            "it",
+            &[
+                "il",
+                "lo",
+                "gli",
+                "e",
+                "è",
+                "di",
+                "che",
+                "un",
+                "una",
+                "per",
+                "con",
+                "non",
+                "sono",
+                "del",
+                "della",
+                "molto",
+                "ma",
+                "io",
+                "noi",
+                "buongiorno",
+                "grazie",
+            ],
+        ),
+    ];
+    let lower = text.to_lowercase();
+    let mut score = [0i32; 3];
+    for w in lower.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()) {
+        for (i, (_, list)) in WORDS.iter().enumerate() {
+            if list.contains(&w) {
+                score[i] += 1;
+            }
+        }
+    }
+    for c in lower.chars() {
+        match c {
+            'ñ' | '¿' | '¡' => score[0] += 2,
+            'ã' | 'õ' | 'ç' => score[1] += 2,
+            _ => {}
+        }
+    }
+    let mut order = [0usize, 1, 2];
+    order.sort_by_key(|&i| -score[i]);
+    let (best, second) = (score[order[0]], score[order[1]]);
+    if best == second {
+        return (None, 0);
+    }
+    (Some(WORDS[order[0]].0), best - second)
 }
 
 /// English name Hy-MT2 wants for an NLLB target code, if Hy-MT2 translates into it.
@@ -236,6 +325,12 @@ mod tests {
         );
         assert_eq!(lang_from_text("抜群の運動神経を持ち合わせ"), Some("ja"));
         assert_eq!(lang_from_text("ok"), None);
+        let es = "Days, manavamos a visitar el museo de arte con mis amigos, después sineromis juntos en el centro.";
+        assert_eq!(super::lang_from_text_sure(es), Some("es"));
+        assert_eq!(super::lang_from_text_sure("Buenas tardes."), None);
+        assert_eq!(lang_from_text("Esta prenda es amplia."), Some("es"));
+        assert_eq!(lang_from_text("Bom dia, tudo bem com você?"), Some("pt"));
+        assert_eq!(lang_from_text("Grazie mille, sono molto contento."), Some("it"));
     }
 
     use super::*;
