@@ -4,6 +4,12 @@ Run 2026-12-17 on the project cloud box: 4 vCPU Intel Xeon @ 2.1 GHz (AVX-512), 
 This is much slower than an Apple M-series laptop, so read speeds as relative, not absolute.
 Each model ran alone (one at a time), with 4 threads, Silero VAD gate, same clips.
 
+## Decision (2026-12-18)
+
+Locked in by Vas: ship **Parakeet TDT 0.6B v3** as the default live transcriber and **Qwen3-ASR 0.6B**
+alongside it for languages Parakeet v3 does not cover (Chinese, Japanese, Korean at launch). Whisper is
+not shipped; no Mac rerun planned.
+
 ## Data
 
 | Set | Clips | Audio | Notes |

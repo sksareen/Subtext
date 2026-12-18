@@ -3,6 +3,11 @@
 Run 2026-12-17 on the project cloud box: 4 vCPU Intel Xeon @ 2.1 GHz, no GPU. Each model ran alone,
 4 threads, greedy decoding, one sentence at a time (no batching), same 360 sentence pairs.
 
+## Decision (2026-12-18)
+
+Locked in by Vas: **Hy-MT2 1.8B** (Q4_K_M, llama.cpp) is the translator; **NLLB-200 distilled 600M**
+is the fallback for targets Hy-MT2 covers poorly or not at all (Hindi today).
+
 ## Data
 
 FLEURS test is n-way parallel, so `bench/datasets/fleurs_mt.py` joins the 10 launch languages on the
