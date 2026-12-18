@@ -42,3 +42,19 @@ Running total, workers only: 553,090 tokens across 4 worker runs.
 Output: 101 tests passing on Linux, clippy clean. macOS and Windows capture and the macOS overlay
 code type-check but have not run on real hardware yet (checklists in src/capture/macos.rs,
 src/capture/windows.rs and docs/overlay-bakeoff.md).
+
+## Phase 3: Native engine (subtext-live, Rust port of live.py v0.2)
+
+2026-12-18 01:46 to 02:35 UTC (about 50 minutes wall time). No worker agents: one Opus 5.5 thread did
+the port, the replay comparison and the thread-count sweep, to keep tokens down.
+
+Latency on the 4 vCPU cloud box, same 160 s replay, spoken language pinned (p50 / p95):
+
+| | Python v0.2 | Rust v0.3 |
+| --- | --- | --- |
+| First words | 723 / 1,519 ms | 1,089 / 2,702 ms (732 / 1,727 ms with 2 speech threads) |
+| First translation | 1,222 / 3,792 ms | 4,486 / 7,626 ms |
+| Translation alone | 853 ms | 1,447 ms |
+
+The translation gap is CTranslate2's backend on Intel (MKL in the Python wheel, ruy in the Rust build).
+Both use Apple Accelerate on a Mac; the Mac run decides whether `run.sh` keeps the native engine as default.

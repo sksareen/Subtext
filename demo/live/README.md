@@ -1,19 +1,24 @@
-# Subtext v0.2: live captions demo
+# Subtext v0.3: live captions demo
 
 Translated captions for any audio playing on your Mac, in a floating click-through window. Everything runs on your machine: no network calls after setup.
 
 ```
-system audio ──► ears-stream ──► Silero VAD ──► Parakeet v3 ─┬─► NLLB-200 ──► caption window
- (Core Audio tap)  16 kHz mono   utterances   (or whisper.cpp  │   600M int8    (Tauri, feed mode)
-                                              for other langs) └─ draft every 0.4 s, final at each pause
+system audio ──► Silero VAD ──► Parakeet v3 ──────────┬─► NLLB-200 ──► caption window
+ (Core Audio tap)  utterances   (Whisper turbo for     │   600M int8    (Tauri, feed mode)
+                                other languages)       └─ draft every 0.4 s, final at each pause
 ```
+
+As of v0.3 the whole pipeline is one native binary, `subtext-live` (`crates/subtext-live`): no Python,
+no uv at run time, no whisper-server. Speech, VAD and language ID run on sherpa-onnx, translation on
+CTranslate2 (Apple Accelerate on Macs), the same runtimes the Python demo used. The Python engine
+(`live.py`) is still here: `SUBTEXT_ENGINE=python ./run.sh`.
 
 ## Run it
 
-Needs macOS 14.4+ on Apple Silicon, Rust, [uv](https://docs.astral.sh/uv/) and Homebrew.
+Needs macOS 14.4+ on Apple Silicon and Rust. [uv](https://docs.astral.sh/uv/) is only needed once, to convert NLLB.
 
 ```sh
-demo/live/setup.sh   # once: whisper.cpp, three models (~1.9 GB), release builds
+demo/live/setup.sh   # once: models (~2 GB), release builds
 demo/live/run.sh     # from Terminal.app; Ctrl+C stops it
 ```
 
@@ -28,49 +33,57 @@ Changes apply from the next caption. `./run.sh <pid>` captions a single app.
 
 ## How it works
 
-- `crates/subtext-ears/examples/ears-stream.rs` streams system audio as raw 16 kHz mono f32 on stdout.
-- `live.py` runs Silero VAD on it. While someone is speaking it decodes every 0.4 s (`DECODE_MS`, backing
-  off if decoding gets slow) and shows a draft. Words that two decodes in a row agree on, and that are not
-  in the last second, are locked (LocalAgreement-2), so each draft only re-decodes the unlocked tail plus
-  0.6 s of context: drafts stay cheap however long someone talks. At the first 0.35 s pause
-  (`MIN_SILENCE_S`) the caption is committed, straight from the last draft when it already heard the end.
-- Speech runs on Parakeet TDT 0.6B v3 (sherpa-onnx, int8, CPU) for its 25 European languages. Every other
-  language goes to the local `whisper-server` (large-v3-turbo). In auto-detect mode whisper only identifies
-  the language of each utterance in the background, so it never holds up the words.
+- `subtext-live` captures system audio in-process (`subtext-ears`, Core Audio process tap) and runs Silero
+  VAD on it. While someone is speaking it decodes every 0.4 s (`DECODE_MS`, backing off if decoding gets
+  slow) and shows a draft. Words that two decodes in a row agree on, and that are not in the last second,
+  are locked (LocalAgreement-2), so each draft only re-decodes the unlocked tail plus 0.6 s of context:
+  drafts stay cheap however long someone talks. At the first 0.35 s pause (`MIN_SILENCE_S`) the caption
+  is committed, straight from the last draft when it already heard the end.
+- Speech runs on Parakeet TDT 0.6B v3 (int8) for its 25 European languages. Every other language goes to
+  Whisper turbo. In auto-detect mode Whisper tiny's language-ID head names the language of each
+  utterance in the background, so it never holds up the words.
 - Translation (NLLB-200, CTranslate2, greedy) runs on its own thread: finals first, then the newest draft.
   Source words appear immediately; the translation replaces them as soon as it is ready.
 - Captions are JSON lines in `~/.subtext/feed.jsonl`; a draft and its final share an `id`.
   `subtext-desktop` started with `SUBTEXT_FEED` tails that file; `SUBTEXT_LANG_FILE` and `SUBTEXT_SRC_FILE`
   are where its menus write the target and spoken language.
+- Threads: `ASR_THREADS` (default 4) for speech, `MT_THREADS` (default the same) for translation.
 
 State lives in `~/.subtext` (`SUBTEXT_HOME`), models in `~/.subtext/models` (`SUBTEXT_MODELS`).
 
 ## Latency
 
-`live.py` logs each caption's latency and prints p50 / p95 in milliseconds when you stop it:
+Both engines log each caption's latency and print p50 / p95 in milliseconds when you stop them:
 
 - **first words**: speech starts until its first words are on screen,
 - **first translation**: speech starts until translated words are on screen,
 - **final**: speech ends until the committed translation is on screen (includes the 0.35 s pause that ends it).
 
-To measure without capture permission, replay a recording at real-time speed:
+To measure without capture permission, replay a recording (16 kHz mono WAV) at real-time speed:
 
 ```sh
-SUBTEXT_EARS_CMD="python replay.py talk.wav" uv run python live.py   # 16 kHz mono WAV
+target/release/subtext-live --replay talk.wav --source en --report latency.json
+SUBTEXT_EARS_CMD="python replay.py talk.wav" uv run python live.py   # the Python engine
+target/release/subtext-live --bench-mt sentences.txt                 # translation alone, per sentence
 ```
 
-| | v0.1 (M2 Air) | v0.2 (4 vCPU cloud Xeon, no GPU) |
-|---|---|---|
-| First words on screen | 3,900 ms average, 5,900 ms worst (wait for the 4 s chunk, then 1,700 ms whisper + 200 ms NLLB) | 630 ms p50, 1,020 ms p95 |
-| First translation | same as above | 920 ms p50, 3,340 ms p95 |
-| Final after speech ends | 0 to 5,900 ms depending on where the chunk boundary fell | 1,480 ms p50, 3,290 ms p95 |
+| | v0.1 (M2 Air) | v0.2 Python (cloud) | v0.3 Rust (cloud) |
+|---|---|---|---|
+| First words on screen | 3,900 ms avg, 5,900 ms worst | 723 ms p50, 1,519 ms p95 | 732 to 1,089 ms p50, 1,727 to 2,702 ms p95 |
+| First translation | same as above | 1,222 ms p50, 3,792 ms p95 | 4,486 ms p50, 7,626 ms p95 |
+| Final after speech ends | 0 to 5,900 ms | 1,741 ms p50, 3,774 ms p95 | 3,962 ms p50, 6,223 ms p95 |
+| Translation alone, per sentence | | 853 ms p50 | 1,447 ms p50 |
 
-v0.2 was measured on 22 LibriSpeech utterances (2.6 min, English to Spanish) on a 4-core cloud CPU where
-speech, translation and drafts compete for the same cores, so the tail is CPU starvation. Run it on the Mac for real numbers.
+Cloud = 4 vCPU Intel Xeon, no GPU, same replay for both engines: 15 LibriSpeech utterances (160 s,
+English to Spanish, spoken language pinned). Speech latency is on par. Translation is slower on this box
+only because the Python CTranslate2 wheel ships Intel MKL and the Rust build uses ruy; on Apple Silicon
+both use Apple Accelerate, so the Mac number is the one that counts and still needs measuring:
+`demo/live/run.sh --replay talk.wav --source en`.
 
-## Known limits (v0.1)
+## Known limits
 
-- The Rust `subtext-core` pipeline is the long-term home for this loop; `live.py` is the fast way to try it.
-- In auto-detect mode the first utterance after a language switch waits for whisper's language check before it is translated; pin the language under Spoken language to skip that.
+- In auto-detect mode the first utterance after a language switch waits for the language check before it is translated; pin the language under Spoken language to skip that.
+- Whisper turbo runs on the CPU through ONNX Runtime, so non-European languages are slower than with whisper.cpp on Metal (the Python engine). Qwen3-ASR for Chinese, Japanese and Korean is the planned fix.
+- First-time setup still needs uv once to convert NLLB to CTranslate2.
 - Song lyrics are weak; spoken dialogue is good.
 - macOS only; the Windows capture path exists but this demo is untested there.

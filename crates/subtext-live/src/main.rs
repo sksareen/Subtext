@@ -1,0 +1,887 @@
+//! subtext-live: translated captions for any audio on this computer, in one native binary.
+//!
+//! system audio -> Silero VAD -> Parakeet TDT v3 (or Whisper for other languages) -> NLLB-200 ->
+//! caption feed. A Rust port of demo/live/live.py v0.2 with the same behaviour and tuning, minus
+//! Python, uv and whisper-server:
+//!
+//! - Silero VAD gates speech and finalizes each utterance at the first 0.35 s pause.
+//! - While someone talks, the utterance is re-decoded every DECODE_MS and shown as a draft. Words two
+//!   decodes agree on (LocalAgreement-2), outside the last second, are locked, so each draft only
+//!   re-decodes the unlocked tail plus 0.6 s of context.
+//! - Translation runs on its own thread, finals first, then only the newest draft.
+//! - In auto mode, Whisper's language-ID head names the spoken language in the background.
+//!
+//! Captions are JSON lines appended to $SUBTEXT_HOME/feed.jsonl, which subtext-desktop tails.
+
+mod audio;
+mod langs;
+mod models;
+mod text;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Result};
+
+use audio::{Audio, Input};
+use langs::{nllb_code, parakeet_speaks};
+use models::{LangId, Nllb, Parakeet, TimedWord, Whisper};
+use text::{clean, norm};
+
+pub const SR: usize = 16_000;
+const DEFAULT_TARGET: &str = "spa_Latn";
+
+fn env_f32(key: &str, default: f32) -> f32 {
+    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+fn log(msg: impl AsRef<str>) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+    eprintln!("{h:02}:{m:02}:{s:02} {}", msg.as_ref());
+}
+
+/// Tuning, same names and defaults as live.py.
+struct Tuning {
+    decode_s: f32,
+    min_silence_s: f32,
+    max_utt_s: f32,
+    commit_after_s: f32,
+    hold_back_s: f32,
+    ctx_s: f32,
+    lid_at_s: f32,
+    pad_s: f32,
+    threads: usize,
+    mt_threads: usize,
+}
+
+impl Tuning {
+    fn from_env() -> Self {
+        Self {
+            decode_s: env_f32("DECODE_MS", 400.0) / 1000.0,
+            min_silence_s: env_f32("MIN_SILENCE_S", 0.35),
+            max_utt_s: env_f32("MAX_UTT_S", 8.0),
+            commit_after_s: env_f32("COMMIT_AFTER_S", 2.5),
+            hold_back_s: 1.0,
+            ctx_s: 0.6,
+            lid_at_s: 1.5,
+            pad_s: 0.15,
+            threads: env_f32("ASR_THREADS", 4.0).max(1.0) as usize,
+            mt_threads: env_f32("MT_THREADS", env_f32("ASR_THREADS", 4.0)).max(1.0) as usize,
+        }
+    }
+}
+
+fn secs(s: f32) -> i64 {
+    (s * SR as f32) as i64
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Engine {
+    Parakeet,
+    Whisper,
+}
+
+/// The part of an utterance the translation and language-ID threads also touch.
+#[derive(Default)]
+struct UttState {
+    lang: Option<String>,
+    engine: Option<Engine>,
+    lang_ready: bool,
+    text: String,
+    first_shown: Option<Instant>,
+    first_translated: Option<Instant>,
+    final_audio: Vec<f32>,
+    final_engine: Option<Engine>,
+    onset: Option<Instant>,
+    end_wall: Option<Instant>,
+}
+
+struct Shared {
+    id: u64,
+    st: Mutex<UttState>,
+    cv: Condvar,
+}
+
+impl Shared {
+    fn engine(&self) -> Engine {
+        self.st.lock().unwrap().engine.unwrap_or(Engine::Parakeet)
+    }
+    fn set_lang(&self, lang: String, engine: Option<Engine>) {
+        let mut st = self.st.lock().unwrap();
+        st.lang = Some(lang);
+        if let Some(e) = engine {
+            st.engine = Some(e);
+        }
+        st.lang_ready = true;
+        self.cv.notify_all();
+    }
+}
+
+/// An utterance in progress (main thread only).
+struct Utt {
+    sh: Arc<Shared>,
+    start: i64,
+    speech_start: i64,
+    guess: Option<String>,
+    lid_started: bool,
+    text: String,
+    decoded_to: i64,
+    committed: Vec<String>,
+    commit_idx: i64,
+    prev: Vec<String>,
+}
+
+/// Feed file, ids already finalized, and the last translation shown per caption.
+type FeedState = (File, HashSet<u64>, HashMap<u64, Option<String>>);
+
+/// Writes caption records; never lets a late draft overwrite a final.
+struct Feed {
+    inner: Mutex<FeedState>,
+}
+
+impl Feed {
+    fn open(path: &Path) -> Result<Self> {
+        let f = OpenOptions::new().create(true).append(true).open(path)?;
+        Ok(Self {
+            inner: Mutex::new((f, HashSet::new(), HashMap::new())),
+        })
+    }
+
+    /// `translation: None` keeps the last translation shown for this caption.
+    fn write(&self, sh: &Shared, original: &str, translation: Option<String>, is_final: bool) {
+        let mut g = self.inner.lock().unwrap();
+        let (file, finals, last) = &mut *g;
+        if finals.contains(&sh.id) {
+            return;
+        }
+        let translation = match translation {
+            None => last.get(&sh.id).cloned().flatten(),
+            Some(t) => {
+                last.insert(sh.id, Some(t.clone()));
+                Some(t)
+            }
+        };
+        if is_final {
+            finals.insert(sh.id);
+            last.remove(&sh.id);
+        }
+        let rec = serde_json::json!({"id": sh.id, "original": original, "translation": translation, "final": is_final});
+        let _ = writeln!(file, "{rec}");
+        let _ = file.flush();
+        let now = Instant::now();
+        let mut st = sh.st.lock().unwrap();
+        st.first_shown.get_or_insert(now);
+        if translation.as_deref().is_some_and(|t| !t.is_empty()) {
+            st.first_translated.get_or_insert(now);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Stats {
+    first_words: Vec<f64>,
+    first_translation: Vec<f64>,
+    final_after_end: Vec<f64>,
+}
+
+fn pct(xs: &[f64], p: f64) -> f64 {
+    if xs.is_empty() {
+        return f64::NAN;
+    }
+    let mut v = xs.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    v[((p / 100.0 * (v.len() - 1) as f64).round() as usize).min(v.len() - 1)]
+}
+
+/// Everything the worker threads share.
+struct Ctx {
+    tune: Tuning,
+    lang_file: PathBuf,
+    src_file: PathBuf,
+    fixed_target: Option<String>,
+    fixed_source: Option<String>,
+    parakeet: Option<Parakeet>,
+    whisper: Option<Whisper>,
+    lid: Option<LangId>,
+    nllb: Nllb,
+    feed: Feed,
+    stats: Mutex<Stats>,
+    sticky: Mutex<Option<String>>,
+}
+
+fn read_trimmed(path: &Path, default: &str) -> String {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default.into())
+}
+
+impl Ctx {
+    /// NLLB code of the target language (re-read for every caption, so menu changes apply at once).
+    fn target(&self) -> String {
+        self.fixed_target
+            .clone()
+            .unwrap_or_else(|| read_trimmed(&self.lang_file, DEFAULT_TARGET))
+    }
+    /// Whisper code of the spoken language, or "auto".
+    fn source(&self) -> String {
+        self.fixed_source
+            .clone()
+            .unwrap_or_else(|| read_trimmed(&self.src_file, "auto"))
+    }
+}
+
+// ------------------------------------------------------------------ translation thread
+
+#[derive(Default)]
+struct MtQueue {
+    finals: VecDeque<(Arc<Shared>, String)>,
+    draft: Option<(Arc<Shared>, String)>,
+}
+
+struct Mt {
+    q: Mutex<MtQueue>,
+    cv: Condvar,
+}
+
+impl Mt {
+    fn submit(&self, sh: &Arc<Shared>, text: String, is_final: bool) {
+        let mut q = self.q.lock().unwrap();
+        if is_final {
+            if q.draft.as_ref().is_some_and(|(d, _)| d.id == sh.id) {
+                q.draft = None;
+            }
+            q.finals.push_back((sh.clone(), text));
+        } else {
+            q.draft = Some((sh.clone(), text));
+        }
+        self.cv.notify_one();
+    }
+
+    fn run(&self, ctx: &Ctx) {
+        loop {
+            let ((sh, mut text), is_final) = {
+                let mut q = self
+                    .cv
+                    .wait_while(self.q.lock().unwrap(), |q| q.finals.is_empty() && q.draft.is_none())
+                    .unwrap();
+                match q.finals.pop_front() {
+                    Some(f) => (f, true),
+                    None => (q.draft.take().unwrap(), false),
+                }
+            };
+            if is_final {
+                // The spoken-language check is usually done by now.
+                let st = sh
+                    .cv
+                    .wait_timeout_while(sh.st.lock().unwrap(), Duration::from_secs(3), |s| !s.lang_ready)
+                    .unwrap()
+                    .0;
+                let redo = st.engine == Some(Engine::Whisper) && st.final_engine == Some(Engine::Parakeet);
+                let audio = if redo { st.final_audio.clone() } else { Vec::new() };
+                drop(st);
+                if let (true, Some(w)) = (redo, &ctx.whisper) {
+                    // The check found a language Parakeet does not speak: redo this one with Whisper.
+                    let (t, _) = w.transcribe(&audio);
+                    if !t.is_empty() {
+                        text = t;
+                    }
+                }
+            }
+            let tgt = ctx.target();
+            let (lang, newest) = {
+                let st = sh.st.lock().unwrap();
+                (st.lang.clone(), st.text.clone())
+            };
+            let src = lang.as_deref().and_then(nllb_code);
+            let (mut original, out) = match src {
+                Some(s) if s == tgt => (String::new(), Some(text.clone())), // already in the target language
+                None if is_final => (String::new(), Some(text.clone())),
+                None => (text.clone(), None), // language unknown yet: original only
+                Some(s) => match ctx.nllb.translate(&text, s, &tgt) {
+                    Ok(t) => (text.clone(), Some(t)),
+                    Err(e) => {
+                        log(format!("translate failed: {e}"));
+                        (text.clone(), Some(text.clone()))
+                    }
+                },
+            };
+            if !is_final && !original.is_empty() && !newest.is_empty() {
+                original = newest; // the source line shows the newest draft
+            }
+            ctx.feed.write(&sh, &original, out.clone(), is_final);
+            if is_final {
+                record(ctx, &sh, &text, out.as_deref().unwrap_or(""), &tgt);
+            }
+        }
+    }
+}
+
+fn record(ctx: &Ctx, sh: &Shared, text: &str, out: &str, tgt: &str) {
+    let now = Instant::now();
+    let st = sh.st.lock().unwrap();
+    let (Some(onset), Some(end)) = (st.onset, st.end_wall) else {
+        return;
+    };
+    let ms =
+        |t: Option<Instant>, from: Instant| t.unwrap_or(now).saturating_duration_since(from).as_secs_f64() * 1000.0;
+    let (fw, ft, fe) = (
+        ms(st.first_shown, onset),
+        ms(st.first_translated, onset),
+        ms(Some(now), end),
+    );
+    log(format!(
+        "[{}->{tgt} {:?}: words on screen {fw:.0} ms after speech start, translated {ft:.0} ms, final {fe:.0} ms after speech end] {text}  ->  {out}",
+        st.lang.as_deref().unwrap_or("?"),
+        st.engine.unwrap_or(Engine::Parakeet),
+    ));
+    drop(st);
+    let mut s = ctx.stats.lock().unwrap();
+    s.first_words.push(fw);
+    s.first_translation.push(ft);
+    s.final_after_end.push(fe);
+}
+
+// ------------------------------------------------------------------ language ID thread
+
+fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
+    for (sh, samples) in jobs {
+        let found = ctx.lid.as_ref().and_then(|l| l.detect(&samples));
+        let lang = match found {
+            Some(l) => l,
+            None => {
+                let st = sh.st.lock().unwrap();
+                st.lang
+                    .clone()
+                    .or_else(|| ctx.sticky.lock().unwrap().clone())
+                    .unwrap_or_else(|| "en".into())
+            }
+        };
+        *ctx.sticky.lock().unwrap() = Some(lang.clone());
+        let engine = (!parakeet_speaks(&lang) && ctx.whisper.is_some()).then_some(Engine::Whisper);
+        sh.set_lang(lang, engine);
+    }
+}
+
+// ------------------------------------------------------------------ main loop
+
+struct Loop<'a> {
+    ctx: &'a Arc<Ctx>,
+    buf: Vec<f32>,
+    buf_start: i64,
+    next_id: u64,
+}
+
+impl Loop<'_> {
+    fn end(&self) -> i64 {
+        self.buf_start + self.buf.len() as i64
+    }
+
+    fn clip(&self, a: i64, b: i64) -> &[f32] {
+        let a = a.max(self.buf_start);
+        let b = b.min(self.end()).max(a);
+        &self.buf[(a - self.buf_start) as usize..(b - self.buf_start) as usize]
+    }
+
+    fn start_utt(&mut self, start: i64) -> Utt {
+        self.next_id += 1;
+        let ctx = self.ctx;
+        let src = ctx.source();
+        let fixed = src != "auto";
+        let lang = if fixed {
+            Some(src)
+        } else {
+            ctx.sticky.lock().unwrap().clone()
+        };
+        let parakeet_ok = lang.as_deref().map_or(true, parakeet_speaks);
+        let engine = match (&ctx.parakeet, &ctx.whisper) {
+            (Some(_), _) if parakeet_ok => Engine::Parakeet,
+            (_, Some(_)) => Engine::Whisper,
+            _ => Engine::Parakeet,
+        };
+        let st = UttState {
+            lang: if fixed { lang.clone() } else { None },
+            engine: Some(engine),
+            lang_ready: fixed,
+            ..Default::default()
+        };
+        Utt {
+            sh: Arc::new(Shared {
+                id: self.next_id,
+                st: Mutex::new(st),
+                cv: Condvar::new(),
+            }),
+            start,
+            speech_start: start,
+            guess: lang, // routing guess until the language check says otherwise
+            lid_started: false,
+            text: String::new(),
+            decoded_to: start,
+            committed: Vec::new(),
+            commit_idx: start,
+            prev: Vec::new(),
+        }
+    }
+
+    /// Parakeet on only the audio after the locked words, so drafts stay cheap however long the
+    /// utterance gets.
+    fn decode_parakeet(&self, u: &mut Utt, end: i64, is_final: bool) -> String {
+        let t = &self.ctx.tune;
+        let p = self.ctx.parakeet.as_ref().expect("parakeet engine without the model");
+        // Decode with a little already-locked audio in front so the first new word is not cut,
+        // then drop the words that belong to that context.
+        let ctx = if u.committed.is_empty() {
+            0
+        } else {
+            secs(t.ctx_s).min(u.commit_idx - u.start.max(self.buf_start)).max(0)
+        };
+        let win = self.clip(u.commit_idx - ctx, end);
+        let ctx_s = ctx as f32 / SR as f32;
+        let mut words: Vec<TimedWord> = p.words(win).into_iter().map(|(w, ts)| (w, ts - ctx_s)).collect();
+        if ctx > 0 {
+            words.retain(|w| w.1 >= -0.08);
+        }
+        // The window can start inside the last locked word; drop a repeat of it.
+        for k in [3, 2, 1] {
+            if words.len() >= k
+                && u.committed.len() >= k
+                && words[..k]
+                    .iter()
+                    .map(|w| norm(&w.0))
+                    .eq(u.committed[u.committed.len() - k..].iter().map(|w| norm(w)))
+            {
+                words.drain(..k);
+                break;
+            }
+        }
+        let mut cur: Vec<String> = words.iter().map(|w| w.0.clone()).collect();
+        let win_new = win.len() as i64 - ctx;
+        if !is_final && win_new > secs(t.commit_after_s) {
+            let mut n = cur.iter().zip(&u.prev).take_while(|(a, b)| a == b).count();
+            let limit = win_new as f32 / SR as f32 - t.hold_back_s;
+            while n > 0 && words[n - 1].1 > limit {
+                n -= 1;
+            }
+            if n > 0 && n < words.len() {
+                u.committed.extend(cur.drain(..n));
+                u.commit_idx += (words[n].1 * SR as f32).max(0.0) as i64;
+            }
+        }
+        if cur.len() + 2 < u.prev.len() {
+            // Parakeet sometimes returns nothing for a window that starts mid-sentence. Never let a
+            // caption go backwards: keep the last draft, and for the final decode the whole utterance.
+            if !is_final {
+                return u.text.clone();
+            }
+            let all = p.words(self.clip(u.start, end));
+            return clean(&all.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" "));
+        }
+        u.prev = cur.clone();
+        let mut all = u.committed.clone();
+        all.extend(cur);
+        clean(&all.join(" "))
+    }
+
+    fn decode(&self, u: &mut Utt, end: i64, is_final: bool) -> String {
+        if u.sh.engine() == Engine::Parakeet && self.ctx.parakeet.is_some() {
+            return self.decode_parakeet(u, end, is_final);
+        }
+        let Some(w) = &self.ctx.whisper else {
+            return String::new();
+        };
+        let (text, lang) = w.transcribe(self.clip(u.start, end));
+        if self.ctx.source() == "auto" && !lang.is_empty() {
+            *self.ctx.sticky.lock().unwrap() = Some(lang.clone());
+            let back = (self.ctx.parakeet.is_some() && parakeet_speaks(&lang)).then_some(Engine::Parakeet);
+            u.sh.set_lang(lang, back);
+        }
+        text
+    }
+
+    /// Auto mode on Parakeet: ask Whisper's language ID which language this is, in the background.
+    fn maybe_lid(&self, u: &mut Utt, is_final: bool, jobs: &mpsc::Sender<(Arc<Shared>, Vec<f32>)>) {
+        if u.lid_started || u.sh.engine() != Engine::Parakeet || self.ctx.source() != "auto" {
+            return;
+        }
+        if !is_final && self.end() - u.start < secs(self.ctx.tune.lid_at_s) {
+            return;
+        }
+        u.lid_started = true;
+        let _ = jobs.send((u.sh.clone(), self.clip(u.start, u.start + secs(3.0)).to_vec()));
+    }
+
+    fn use_guess(&self, u: &Utt) {
+        if u.sh.engine() == Engine::Parakeet && self.ctx.source() == "auto" {
+            let mut st = u.sh.st.lock().unwrap();
+            if st.lang.is_none() {
+                st.lang = u.guess.clone(); // replaced by the language check if it disagrees
+            }
+        }
+    }
+}
+
+struct Args {
+    input: Input,
+    report: Option<PathBuf>,
+    target: Option<String>,
+    source: Option<String>,
+    /// Translate each line of a text file (English) and print per-sentence latency, then exit.
+    bench_mt: Option<PathBuf>,
+}
+
+fn parse_args() -> Result<Args> {
+    let mut a = Args {
+        input: Input::Capture { pid: None },
+        report: None,
+        target: None,
+        source: None,
+        bench_mt: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut val = || it.next().ok_or_else(|| anyhow::anyhow!("{arg} needs a value"));
+        match arg.as_str() {
+            "--replay" => a.input = Input::Replay(val()?.into()),
+            "--stdin" => a.input = Input::Stdin,
+            "--pid" => {
+                a.input = Input::Capture {
+                    pid: Some(val()?.parse()?),
+                }
+            }
+            "--report" => a.report = Some(val()?.into()),
+            "--bench-mt" => a.bench_mt = Some(val()?.into()),
+            "--target" => a.target = Some(val()?),
+            "--source" => a.source = Some(val()?),
+            "-h" | "--help" => {
+                println!(
+                    "subtext-live [--replay talk.wav | --stdin | --pid N | N] [--target spa_Latn] [--source auto|en|..] [--report latency.json]\n\n\
+                     Captures system audio (or one process) and writes translated captions to $SUBTEXT_HOME/feed.jsonl.\n\
+                     --replay plays a 16 kHz mono WAV at real-time speed to measure latency without capture."
+                );
+                std::process::exit(0);
+            }
+            n if n.parse::<u32>().is_ok() => a.input = Input::Capture { pid: n.parse().ok() },
+            other => bail!("unknown argument {other} (see --help)"),
+        }
+    }
+    Ok(a)
+}
+
+fn home_dir() -> PathBuf {
+    let raw = std::env::var("SUBTEXT_HOME").unwrap_or_else(|_| "~/.subtext".into());
+    match raw.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        None => PathBuf::from(raw),
+    }
+}
+
+fn main() -> Result<()> {
+    let args = parse_args()?;
+    let tune = Tuning::from_env();
+    let home = home_dir();
+    std::fs::create_dir_all(&home)?;
+    let models = std::env::var("SUBTEXT_MODELS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join("models"));
+    if let Some(path) = &args.bench_mt {
+        return bench_mt(
+            &models,
+            path,
+            args.target.as_deref().unwrap_or(DEFAULT_TARGET),
+            tune.mt_threads,
+        );
+    }
+
+    let t0 = Instant::now();
+    let parakeet = match Parakeet::load(&models, tune.threads) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            log(format!(
+                "Parakeet unavailable ({e}); using Whisper for every language (slower)."
+            ));
+            None
+        }
+    };
+    let lid_dir = std::env::var("SUBTEXT_LID_MODEL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| models.join("sherpa-onnx-whisper-tiny"));
+    let lid = LangId::load(&lid_dir, 1)
+        .map_err(|e| {
+            log(format!(
+                "language ID unavailable ({e}); pin the spoken language instead."
+            ))
+        })
+        .ok();
+    let whisper_dir = std::env::var("SUBTEXT_WHISPER_MODEL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| models.join("sherpa-onnx-whisper-turbo"));
+    let whisper = Whisper::load(&whisper_dir, tune.threads)
+        .or_else(|e| {
+            log(format!(
+                "{e}; non-European languages use {} (lower quality)",
+                lid_dir.display()
+            ));
+            Whisper::load(&lid_dir, tune.threads)
+        })
+        .map_err(|e| {
+            log(format!(
+                "Whisper unavailable ({e}); only Parakeet's 25 languages will be captioned."
+            ))
+        })
+        .ok();
+    if parakeet.is_none() && whisper.is_none() {
+        bail!("no speech model found in {} (run demo/live/setup.sh)", models.display());
+    }
+    let nllb = Nllb::load(&models, tune.mt_threads)?;
+    let feed_path = std::env::var("SUBTEXT_FEED")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join("feed.jsonl"));
+    let ctx = Arc::new(Ctx {
+        lang_file: std::env::var("SUBTEXT_LANG_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home.join("target_lang")),
+        src_file: std::env::var("SUBTEXT_SRC_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home.join("source_lang")),
+        fixed_target: args.target,
+        fixed_source: args.source,
+        parakeet,
+        whisper,
+        lid,
+        nllb,
+        feed: Feed::open(&feed_path)?,
+        stats: Mutex::default(),
+        sticky: Mutex::default(),
+        tune,
+    });
+    let warm = ctx.nllb.translate("Hello, how are you?", "eng_Latn", &ctx.target())?;
+    log(format!(
+        "models ready in {} ms; translator says: {warm}",
+        t0.elapsed().as_millis()
+    ));
+
+    let mt = Arc::new(Mt {
+        q: Mutex::default(),
+        cv: Condvar::new(),
+    });
+    {
+        let (mt, ctx) = (mt.clone(), ctx.clone());
+        thread::spawn(move || mt.run(&ctx));
+    }
+    let (lid_tx, lid_rx) = mpsc::channel();
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || lid_worker(ctx, lid_rx));
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
+    }
+
+    let vad = models::vad(&models, ctx.tune.min_silence_s, ctx.tune.max_utt_s)?;
+    let mut audio = Audio::open(args.input)?;
+    let mut e = Loop {
+        ctx: &ctx,
+        buf: Vec::new(),
+        buf_start: 0,
+        next_id: 0,
+    };
+    let t = &ctx.tune;
+    let pad = secs(t.pad_s);
+    let mut utt: Option<Utt> = None;
+    let mut last_end: i64 = 0; // absolute sample index where the last caption's audio ended
+    let mut draft_cost = 0.0f32; // smoothed seconds per draft decode
+    let mut loud = false;
+    let mut last_quiet_log: Option<Instant> = None;
+
+    while !stop.load(Ordering::SeqCst) {
+        let Some(samples) = audio.take(Duration::from_millis(50)) else {
+            log("capture ended");
+            break;
+        };
+        if samples.is_empty() {
+            continue;
+        }
+        e.buf.extend_from_slice(&samples);
+        if e.buf.len() > 40 * SR {
+            let cut = e.buf.len() - 30 * SR;
+            e.buf.drain(..cut);
+            e.buf_start += cut as i64;
+        }
+        let now_idx = e.end();
+
+        let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        loud |= peak > 0.01;
+        if !loud && last_quiet_log.map_or(true, |t| t.elapsed() > Duration::from_secs(15)) {
+            last_quiet_log = Some(Instant::now());
+            log("silent audio. If it never changes, allow System Audio Recording for this app in System Settings › Privacy & Security.");
+        }
+
+        vad.accept_waveform(&samples);
+
+        // Finished segments: commit the caption.
+        while let Some(seg) = vad.front() {
+            let (seg_start, seg_len) = (seg.start(), seg.samples().len() as i64);
+            let seg_end = seg_start + seg_len;
+            vad.pop();
+            if let Some(u) = &utt {
+                if vad.detected() && seg_end - u.start < secs(2.0 * t.max_utt_s) {
+                    continue; // speech already resumed after a short pause: keep this caption growing
+                }
+            }
+            let mut u = match utt.take() {
+                Some(u) => u,
+                None => {
+                    let mut u = e.start_utt(seg_start - pad);
+                    u.speech_start = seg_start;
+                    u
+                }
+            };
+            e.maybe_lid(&mut u, true, &lid_tx);
+            e.use_guess(&u);
+            {
+                let mut st = u.sh.st.lock().unwrap();
+                st.final_audio = e.clip(seg_start - pad, seg_end + pad).to_vec();
+                st.final_engine = st.engine;
+                st.onset = Some(audio.wall_at(u.speech_start));
+                st.end_wall = Some(audio.wall_at(seg_end));
+            }
+            let (text, covered) =
+                if u.sh.engine() == Engine::Parakeet && !u.text.is_empty() && u.decoded_to >= seg_end + secs(0.25) {
+                    // The last draft already heard all of it: commit without decoding again. It may have
+                    // heard a little past the pause too, so the next caption starts after it.
+                    (u.text.clone(), u.decoded_to)
+                } else {
+                    let text = e.decode(&mut u, seg_end + pad, true);
+                    (text, seg_end.max(u.commit_idx))
+                };
+            last_end = covered;
+            if vad.detected() {
+                utt = Some(e.start_utt(covered)); // forced split of a long run of speech
+            }
+            if text.is_empty() {
+                if !u.text.is_empty() {
+                    ctx.feed.write(&u.sh, "", Some(String::new()), true); // drafts turned out to be noise
+                }
+                continue;
+            }
+            u.sh.st.lock().unwrap().text = text.clone();
+            ctx.feed.write(&u.sh, &text, None, false);
+            mt.submit(&u.sh, text, true);
+        }
+
+        // Speech in progress: draft it every DECODE_MS of new audio.
+        if vad.detected() {
+            if utt.is_none() {
+                // Silero needs min_speech_duration to fire; start a little before that, but never
+                // leave a gap after a caption that was just cut (long speech is split without a pause).
+                let mut start = e.buf_start.max(now_idx - secs(0.2 + 0.1 + t.pad_s));
+                if (0..secs(0.5)).contains(&(start - last_end)) {
+                    start = last_end;
+                }
+                utt = Some(e.start_utt(start));
+            }
+            let u = utt.as_mut().unwrap();
+            e.maybe_lid(u, false, &lid_tx);
+            // Back off when decoding is slow so drafts never starve the final or translation.
+            let every = t.decode_s.max(2.0 * draft_cost);
+            if now_idx - u.decoded_to >= secs(every) {
+                u.decoded_to = now_idx;
+                e.use_guess(u);
+                let t0 = Instant::now();
+                let text = e.decode(u, now_idx, false);
+                if !text.is_empty() && text != u.text {
+                    u.text = text.clone();
+                    u.sh.st.lock().unwrap().text = text.clone();
+                    ctx.feed.write(&u.sh, &text, None, false); // source words now, translation catches up
+                    mt.submit(&u.sh, text, false);
+                }
+                draft_cost = 0.7 * draft_cost + 0.3 * t0.elapsed().as_secs_f32();
+            }
+        }
+    }
+
+    // Let the last translation land.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let q = mt.q.lock().unwrap();
+        if q.finals.is_empty() && q.draft.is_none() {
+            break;
+        }
+        drop(q);
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let s = ctx.stats.lock().unwrap();
+    if !s.first_words.is_empty() {
+        log(format!(
+            "latency over {} utterances (p50 / p95): first words {:.0} ms / {:.0} ms, first translation {:.0} ms / {:.0} ms, final after speech end {:.0} ms / {:.0} ms",
+            s.first_words.len(),
+            pct(&s.first_words, 50.0),
+            pct(&s.first_words, 95.0),
+            pct(&s.first_translation, 50.0),
+            pct(&s.first_translation, 95.0),
+            pct(&s.final_after_end, 50.0),
+            pct(&s.final_after_end, 95.0),
+        ));
+    }
+    if let Some(path) = args.report {
+        let block = |xs: &[f64]| serde_json::json!({"p50_ms": pct(xs, 50.0).round(), "p95_ms": pct(xs, 95.0).round(), "all_ms": xs.iter().map(|x| x.round()).collect::<Vec<_>>()});
+        let rep = serde_json::json!({
+            "engine": "subtext-live (rust)",
+            "utterances": s.first_words.len(),
+            "first_words": block(&s.first_words),
+            "first_translation": block(&s.first_translation),
+            "final_after_speech_end": block(&s.final_after_end),
+        });
+        std::fs::write(path, serde_json::to_string_pretty(&rep)?)?;
+    }
+    Ok(())
+}
+
+/// Translation alone: per-sentence latency for each line of `path`, English to `tgt`.
+fn bench_mt(models: &Path, path: &Path, tgt: &str, threads: usize) -> Result<()> {
+    let nllb = Nllb::load(models, threads)?;
+    nllb.translate("Hello, how are you?", "eng_Latn", tgt)?;
+    let mut ms = Vec::new();
+    for line in std::fs::read_to_string(path)?.lines().filter(|l| !l.trim().is_empty()) {
+        let t = Instant::now();
+        let out = nllb.translate(line, "eng_Latn", tgt)?;
+        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        eprintln!("{:6.0} ms  {out}", ms.last().unwrap());
+    }
+    println!(
+        "translation over {} lines: p50 {:.0} ms, p95 {:.0} ms",
+        ms.len(),
+        pct(&ms, 50.0),
+        pct(&ms, 95.0)
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pct;
+
+    #[test]
+    fn percentiles() {
+        let xs = [5.0, 1.0, 3.0, 2.0, 4.0];
+        assert_eq!(pct(&xs, 50.0), 3.0);
+        assert_eq!(pct(&xs, 95.0), 5.0);
+        assert!(pct(&[], 50.0).is_nan());
+    }
+}
