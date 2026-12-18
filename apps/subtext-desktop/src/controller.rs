@@ -88,22 +88,6 @@ impl Controller {
         }
     }
 
-    pub fn stop(&self) {
-        self.shared.running.store(false, Ordering::SeqCst);
-        self.shared.generation.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// Returns whether the pipeline is running after the toggle.
-    pub fn toggle(&self) -> bool {
-        if self.shared.running.load(Ordering::SeqCst) {
-            self.stop();
-            false
-        } else {
-            self.start();
-            true
-        }
-    }
-
     pub fn set_show_original(&self, on: bool) {
         self.shared.state.lock().unwrap().set_show_original(on);
     }

@@ -4709,14 +4709,18 @@ dependencies = [
 name = "subtext-desktop"
 version = "0.0.1"
 dependencies = [
+ "bzip2 0.4.4",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "serde_json",
  "subtext-core",
  "subtext-fakes",
  "subtext-overlay-model",
+ "tar",
  "tauri",
  "tauri-build",
+ "ureq 2.12.1",
 ]
 
 [[package]]

@@ -1,0 +1,186 @@
+//! First-run model download into `$SUBTEXT_MODELS` (default `~/.subtext/models`).
+//! Everything is fetched to a `.part` path and renamed once complete, so an
+//! interrupted download never looks like a finished model.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+const ASR_REL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
+const HYMT_URL: &str = "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf";
+
+pub enum Kind {
+    /// `.tar.bz2` that unpacks to a directory with the same name.
+    Archive,
+    File,
+}
+
+pub struct Model {
+    pub kind: Kind,
+    /// Path under the models dir: a directory name for archives, a file path for files.
+    pub rel: &'static str,
+    pub url: String,
+}
+
+pub fn catalog() -> Vec<Model> {
+    let archive = |name: &'static str| Model {
+        kind: Kind::Archive,
+        rel: name,
+        url: format!("{ASR_REL}/{name}.tar.bz2"),
+    };
+    vec![
+        archive("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),
+        archive("sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"),
+        Model {
+            kind: Kind::File,
+            rel: "silero_vad.onnx",
+            url: format!("{ASR_REL}/silero_vad.onnx"),
+        },
+        Model {
+            kind: Kind::File,
+            rel: "hymt2/Hy-MT2-1.8B-Q4_K_M.gguf",
+            url: HYMT_URL.to_string(),
+        },
+    ]
+}
+
+impl Model {
+    pub fn is_present(&self, dir: &Path) -> bool {
+        let p = dir.join(self.rel);
+        match self.kind {
+            Kind::Archive => fs::read_dir(&p).map(|mut d| d.next().is_some()).unwrap_or(false),
+            Kind::File => fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false),
+        }
+    }
+}
+
+pub fn missing(dir: &Path) -> Vec<Model> {
+    catalog().into_iter().filter(|m| !m.is_present(dir)).collect()
+}
+
+fn part_path(p: &Path) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(".part");
+    PathBuf::from(s)
+}
+
+/// Counts bytes read and reports a percentage (0..=100) when it changes.
+struct Progress<R, F: FnMut(u8)> {
+    inner: R,
+    total: Option<u64>,
+    done: u64,
+    last: u8,
+    report: F,
+}
+
+impl<R: Read, F: FnMut(u8)> Read for Progress<R, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.done += n as u64;
+        if let Some(t) = self.total.filter(|t| *t > 0) {
+            let pct = (self.done.saturating_mul(100) / t).min(100) as u8;
+            if pct != self.last {
+                self.last = pct;
+                (self.report)(pct);
+            }
+        }
+        Ok(n)
+    }
+}
+
+fn download(url: &str, dest: &Path, report: impl FnMut(u8)) -> Result<(), String> {
+    let resp = ureq::get(url).call().map_err(|e| format!("download failed: {e}"))?;
+    let total = resp.header("Content-Length").and_then(|v| v.parse().ok());
+    let mut src = Progress {
+        inner: resp.into_reader(),
+        total,
+        done: 0,
+        last: 255,
+        report,
+    };
+    let mut out = File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    io::copy(&mut src, &mut out).map_err(|e| format!("download interrupted: {e}"))?;
+    out.flush().map_err(|e| e.to_string())
+}
+
+/// Downloads every missing model. `status` gets human-readable progress lines.
+pub fn ensure(dir: &Path, status: &dyn Fn(String)) -> Result<(), String> {
+    // One download at a time, even if the user stops and restarts mid-download.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let todo = missing(dir);
+    let n = todo.len();
+    for (i, m) in todo.iter().enumerate() {
+        let label = |pct: u8| format!("Downloading models {}/{} {pct}%", i + 1, n);
+        status(label(0));
+        let dest = dir.join(m.rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        match m.kind {
+            Kind::File => {
+                let part = part_path(&dest);
+                download(&m.url, &part, |p| status(label(p)))?;
+                fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+            }
+            Kind::Archive => {
+                let part = part_path(&dir.join(format!("{}.tar.bz2", m.rel)));
+                download(&m.url, &part, |p| status(label(p)))?;
+                status(format!("Unpacking models {}/{}", i + 1, n));
+                let tmp = dir.join(format!("{}.extracting", m.rel));
+                let _ = fs::remove_dir_all(&tmp);
+                fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+                let f = File::open(&part).map_err(|e| e.to_string())?;
+                tar::Archive::new(bzip2::read::BzDecoder::new(f))
+                    .unpack(&tmp)
+                    .map_err(|e| format!("unpack failed: {e}"))?;
+                // The archive holds a top-level directory named like the model.
+                let inner = tmp.join(m.rel);
+                let _ = fs::remove_dir_all(&dest);
+                fs::rename(&inner, &dest).map_err(|e| format!("unexpected archive layout: {e}"))?;
+                let _ = fs::remove_dir_all(&tmp);
+                let _ = fs::remove_file(&part);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_detects_empty_and_present() {
+        let dir = std::env::temp_dir().join(format!("subtext-models-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(missing(&dir).len(), 4);
+        fs::write(dir.join("silero_vad.onnx"), b"x").unwrap();
+        fs::create_dir_all(dir.join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")).unwrap();
+        // empty archive dir still counts as missing
+        assert_eq!(missing(&dir).len(), 3);
+        fs::write(dir.join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/tokens.txt"), b"x").unwrap();
+        assert_eq!(missing(&dir).len(), 3 - 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_reports_percent() {
+        let data = vec![0u8; 1000];
+        let mut seen = Vec::new();
+        let mut p = Progress {
+            inner: &data[..],
+            total: Some(1000),
+            done: 0,
+            last: 255,
+            report: |x| seen.push(x),
+        };
+        let mut sink = Vec::new();
+        io::copy(&mut p, &mut sink).unwrap();
+        let Progress { report, .. } = p;
+        let _ = report;
+        assert_eq!(seen.last(), Some(&100));
+    }
+}

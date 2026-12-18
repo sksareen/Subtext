@@ -3,10 +3,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod controller;
+mod engine;
 #[cfg(target_os = "macos")]
 mod macos;
+mod models;
 
 use controller::Controller;
+use engine::{Engine, Paths, Status};
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
@@ -31,10 +34,41 @@ fn main() {
             window.show()?;
 
             let width = window.inner_size()?.width as f64 / window.scale_factor()?;
+            // Defaults for a self-contained app; run.sh-style env overrides still win.
+            let paths = Paths::from_env();
+            let _ = std::fs::create_dir_all(&paths.home);
+            for (key, file) in [
+                ("SUBTEXT_FEED", "feed.jsonl"),
+                ("SUBTEXT_LANG_FILE", "target_lang"),
+                ("SUBTEXT_SRC_FILE", "source_lang"),
+            ] {
+                if std::env::var_os(key).is_none() {
+                    std::env::set_var(key, paths.home.join(file));
+                }
+            }
+            for (file, default) in [("target_lang", "spa_Latn"), ("source_lang", "auto")] {
+                let p = paths.home.join(file);
+                if std::fs::read_to_string(&p).map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    let _ = std::fs::write(&p, default);
+                }
+            }
+            if std::env::var_os("SUBTEXT_SHOW_ORIGINAL").is_none() {
+                std::env::set_var("SUBTEXT_SHOW_ORIGINAL", "1");
+            }
             let ctl = Arc::new(Controller::new(app.handle().clone(), width));
             app.manage(ctl.clone());
 
-            let toggle = MenuItem::with_id(app, "toggle", "Stop", true, None::<&str>)?;
+            let status_item = MenuItem::with_id(app, "status", "Stopped", false, None::<&str>)?;
+            let toggle = MenuItem::with_id(app, "toggle", "Start captions", true, None::<&str>)?;
+            let (status_c, toggle_s) = (status_item.clone(), toggle.clone());
+            let engine = Engine::new(paths, move |st| {
+                let _ = status_c.set_text(st.label());
+                let _ = toggle_s.set_text(match st {
+                    Status::Stopped | Status::Error(_) => "Start captions",
+                    _ => "Stop captions",
+                });
+            });
+            app.manage(engine.clone());
             let original = CheckMenuItem::with_id(app, "original", "Show original", true, false, None::<&str>)?;
             let sizes = [("s", "Small"), ("m", "Medium"), ("l", "Large")].map(|(id, label)| {
                 CheckMenuItem::with_id(app, format!("size-{id}"), label, true, id == "m", None::<&str>)
@@ -112,18 +146,33 @@ fn main() {
             let src_menu = Submenu::with_items(app, "Spoken language", true, &src_refs)?;
             let srcs_c = srcs.clone();
             let quit = PredefinedMenuItem::quit(app, Some("Quit Subtext"))?;
-            let menu = Menu::with_items(app, &[&lang_menu, &src_menu, &toggle, &original, &size_menu, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &status_item,
+                    &toggle,
+                    &PredefinedMenuItem::separator(app)?,
+                    &lang_menu,
+                    &src_menu,
+                    &original,
+                    &size_menu,
+                    &quit,
+                ],
+            )?;
             let langs_c = langs.clone();
 
-            let (toggle_c, original_c, sizes_c, ctl_c) = (toggle.clone(), original.clone(), sizes.clone(), ctl.clone());
+            let (original_c, sizes_c, ctl_c, engine_c) = (original.clone(), sizes.clone(), ctl.clone(), engine.clone());
             let mut tray =
                 TrayIconBuilder::new()
                     .menu(&menu)
                     .tooltip("Subtext")
                     .on_menu_event(move |_app, ev| match ev.id().as_ref() {
                         "toggle" => {
-                            let running = ctl_c.toggle();
-                            let _ = toggle_c.set_text(if running { "Stop" } else { "Start" });
+                            if engine_c.is_active() {
+                                engine_c.stop();
+                            } else {
+                                engine_c.start();
+                            }
                         }
                         "original" => {
                             let on = original_c.is_checked().unwrap_or(false);
@@ -160,10 +209,18 @@ fn main() {
             tray.build(app)?;
 
             ctl.start();
+            engine.start();
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Subtext");
+        .build(tauri::generate_context!())
+        .expect("error while building Subtext")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(engine) = app.try_state::<Engine>() {
+                    engine.stop();
+                }
+            }
+        });
 }
 
 /// 70% of the primary monitor's width, anchored bottom-center.
