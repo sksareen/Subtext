@@ -14,6 +14,7 @@ It works with Zoom, YouTube, Twitch, games, or a show in a browser. It taps syst
 
 - Captions appear as people speak. Words show up first, and the translation replaces them as soon as it is ready.
 - Pick the target language from the menu bar icon. Spoken language can be auto-detected or pinned.
+- Turn on **Speak translations** and each translated line is read aloud too, by an on-device voice.
 - Everything runs on your machine. No account, no API key, no time cap.
 
 ## How it compares
@@ -61,6 +62,7 @@ system audio --> Silero VAD --> Parakeet TDT 0.6B v3 --+--> Hy-MT2 1.8B --> capt
 - Translation runs in a small helper, `crates/subtext-hymt`. llama.cpp and ONNX Runtime crash when linked into one binary, so they live in separate processes.
 - While someone speaks, Subtext decodes every 0.4 s and shows a draft. Words that two decodes in a row agree on are locked (LocalAgreement-2). At the first 0.35 s pause, the caption is committed.
 - Speech models run on sherpa-onnx. Parakeet covers 25 European languages. Everything else goes to Qwen3-ASR.
+- Spoken output uses the macOS system voices (every target language, nothing to download), or Kokoro 82M, an open model, for English and Chinese with `SUBTEXT_VOICE=kokoro`. The system tap leaves Subtext's own process out, so the voice is never captioned again.
 - Hy-MT2 beat NLLB-200 overall in our translation bake-off (chrF 59.19 vs 58.28, 360 FLEURS sentence pairs). NLLB is better into Hindi, so it stays as an option there.
 
 More detail: [demo/live/README.md](demo/live/README.md), [docs/speech-bakeoff.md](docs/speech-bakeoff.md), [docs/translate-bakeoff.md](docs/translate-bakeoff.md).
@@ -105,7 +107,6 @@ Captions are written as JSON lines to `~/.subtext/feed.jsonl` on your disk. Mode
 ## Roadmap
 
 - Windows, using WASAPI loopback capture.
-- Spoken output.
 - Two-way conversation mode.
 - Faster Chinese, Japanese and Korean drafts.
 

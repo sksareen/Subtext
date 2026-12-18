@@ -31,6 +31,8 @@ Pick languages from the **Subtext** menu bar icon:
 - **Translate to**: English, Spanish (default), Hindi, French, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic, Russian, Turkish.
 - **Spoken language**: Auto-detect (default) or a fixed language. Auto-detect lets you caption any of about 40 languages into any target, e.g. a Spanish show into English. When the speech is already in the target language it is shown as is.
 
+- **Speak translations**: reads each final translation aloud. macOS voices by default; `SUBTEXT_VOICE=kokoro` uses Kokoro 82M (English and Chinese; `setup.sh` downloads it when set). `./run.sh --speak`, or `echo on > ~/.subtext/speak`, does the same without the menu.
+
 Changes apply from the next caption. `./run.sh <pid>` captions a single app.
 
 ## How it works
@@ -91,6 +93,7 @@ both use Apple Accelerate. On an M2 MacBook Pro, before the first-words fix: tra
 
 - In auto-detect mode the first utterance after a language switch waits for the language check before it is translated; pin the language under Spoken language to skip that.
 - Qwen3-ASR re-decodes the whole utterance for each draft (no word timestamps), so Chinese, Japanese and Korean drafts are slower than European ones.
-- Latin-script languages Parakeet does not speak (Turkish, Vietnamese, Indonesian, ...) are only routed to Qwen3-ASR when pinned under Spoken language.
+- Without Whisper's language head, a transcript's language comes from its script or, for Latin and Cyrillic, a text classifier (whatlang). Very short lines can be mislabeled ("Esta prenda es amplia" came back as Portuguese once).
+- Spoken output reads finals only, so it trails the captions by a sentence. It speeds up (to 1.4x) when it falls behind.
 - Song lyrics are weak; spoken dialogue is good.
 - macOS only; the Windows capture path exists but this demo is untested there.

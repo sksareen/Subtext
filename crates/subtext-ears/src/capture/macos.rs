@@ -2,7 +2,7 @@
 //!
 //! Flow (Apple "Capturing system audio with Core Audio taps"):
 //! 1. Build a `CATapDescription`: a stereo mixdown of one process (`Target::Process`) or a
-//!    global tap that excludes nothing (`Target::System`). Private, unmuted.
+//!    global tap that excludes only Subtext's own process (`Target::System`). Private, unmuted.
 //! 2. `AudioHardwareCreateProcessTap` -> tap `AudioObjectID`; read `kAudioTapPropertyFormat`.
 //! 3. Create a private aggregate device whose tap list holds the tap UUID (and the default output
 //!    device as main sub-device, as Apple's sample does so the aggregate has a clock).
@@ -287,7 +287,11 @@ pub fn start(target: &Target, tx: RingProducer) -> Result<Guard> {
         // 1. Tap description.
         let processes: Vec<Retained<NSNumber>> = match target {
             Target::Process(pid) => vec![NSNumber::new_u32(pid_to_object(*pid)?)],
-            Target::System => vec![],
+            // Leave our own output (spoken translations) out of the mix. Best effort: the process
+            // object may not exist yet, and then the engine mutes capture while it speaks instead.
+            Target::System => pid_to_object(std::process::id())
+                .map(|o| vec![NSNumber::new_u32(o)])
+                .unwrap_or_default(),
         };
         let procs = NSArray::from_retained_slice(&processes);
         let desc = match target {

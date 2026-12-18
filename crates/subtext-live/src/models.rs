@@ -137,7 +137,7 @@ impl Qwen3Asr {
                 }
                 let mut lang = crate::langs::code_from_name(&r.lang);
                 if lang.is_empty() {
-                    lang = crate::langs::lang_from_script(&r.text).unwrap_or_default().to_string();
+                    lang = crate::langs::lang_from_text(&r.text).unwrap_or_default().to_string();
                 }
                 (clean(&r.text), lang)
             }

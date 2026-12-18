@@ -154,6 +154,56 @@ pub fn lang_from_script(text: &str) -> Option<&'static str> {
     Some(["ja", "ko", "zh", "hi", "ar", "th", "he", "bn"][i])
 }
 
+/// The language of a transcript: its script when that settles it, else a text classifier
+/// (whatlang). Qwen3-ASR does not always name the language, and Latin or Cyrillic script alone
+/// cannot tell Spanish from English.
+pub fn lang_from_text(text: &str) -> Option<&'static str> {
+    if let Some(l) = lang_from_script(text) {
+        return Some(l);
+    }
+    if text.chars().filter(|c| c.is_alphabetic()).count() < 8 {
+        return None;
+    }
+    const ISO3: &[(&str, &str)] = &[
+        ("eng", "en"),
+        ("spa", "es"),
+        ("fra", "fr"),
+        ("deu", "de"),
+        ("ita", "it"),
+        ("por", "pt"),
+        ("nld", "nl"),
+        ("pol", "pl"),
+        ("rus", "ru"),
+        ("ukr", "uk"),
+        ("tur", "tr"),
+        ("ces", "cs"),
+        ("swe", "sv"),
+        ("dan", "da"),
+        ("fin", "fi"),
+        ("ron", "ro"),
+        ("hun", "hu"),
+        ("ell", "el"),
+        ("bul", "bg"),
+        ("hrv", "hr"),
+        ("slk", "sk"),
+        ("slv", "sl"),
+        ("lit", "lt"),
+        ("lav", "lv"),
+        ("est", "et"),
+        ("vie", "vi"),
+        ("ind", "id"),
+        ("tgl", "tl"),
+    ];
+    // Only languages we caption: an open list mistakes short Spanish for Catalan.
+    static DETECTOR: std::sync::OnceLock<whatlang::Detector> = std::sync::OnceLock::new();
+    let det = DETECTOR.get_or_init(|| {
+        let allow = ISO3.iter().filter_map(|(c, _)| whatlang::Lang::from_code(*c)).collect();
+        whatlang::Detector::with_allowlist(allow)
+    });
+    let code = det.detect(text)?.lang().code();
+    ISO3.iter().find(|(c, _)| *c == code).map(|(_, w)| *w)
+}
+
 /// English name Hy-MT2 wants for an NLLB target code, if Hy-MT2 translates into it.
 pub fn hymt_target(nllb: &str) -> Option<&'static str> {
     let (code, _) = NLLB.iter().find(|(_, n)| *n == nllb)?;
@@ -173,6 +223,21 @@ pub fn parakeet_speaks(whisper: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_lang() {
+        use super::lang_from_text;
+        assert_eq!(
+            lang_from_text("Esta prenda es amplia. Talla menor al habitual."),
+            Some("es")
+        );
+        assert_eq!(
+            lang_from_text("Thanks everyone for joining the call today."),
+            Some("en")
+        );
+        assert_eq!(lang_from_text("抜群の運動神経を持ち合わせ"), Some("ja"));
+        assert_eq!(lang_from_text("ok"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -17,6 +17,7 @@ mod audio;
 mod langs;
 mod models;
 mod text;
+mod voice;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -218,6 +219,7 @@ struct Ctx {
     feed: Feed,
     stats: Mutex<Stats>,
     sticky: Mutex<Option<String>>,
+    speaker: voice::Speaker,
 }
 
 fn read_trimmed(path: &Path, default: &str) -> String {
@@ -326,6 +328,11 @@ impl Mt {
             ctx.feed.write(&sh, &original, out.clone(), is_final);
             if is_final {
                 record(ctx, &sh, &text, out.as_deref().unwrap_or(""), &tgt);
+                // Speak only real translations: audio already in the target language (including our
+                // own voice, if capture ever hears it) is never read out again.
+                if let Some(o) = out.as_ref().filter(|o| !original.is_empty() && **o != text) {
+                    ctx.speaker.offer(o, &tgt, |m: String| log(m));
+                }
             }
         }
     }
@@ -545,6 +552,10 @@ struct Args {
     source: Option<String>,
     /// Translate each line of a text file (English) and print per-sentence latency, then exit.
     bench_mt: Option<PathBuf>,
+    /// Read final translations aloud (also `$SUBTEXT_HOME/speak` = on).
+    speak: bool,
+    /// Synthesize this text to say.wav and exit.
+    say: Option<String>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -554,6 +565,8 @@ fn parse_args() -> Result<Args> {
         target: None,
         source: None,
         bench_mt: None,
+        speak: false,
+        say: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -569,12 +582,15 @@ fn parse_args() -> Result<Args> {
             "--report" => a.report = Some(val()?.into()),
             "--bench-mt" => a.bench_mt = Some(val()?.into()),
             "--target" => a.target = Some(val()?),
+            "--speak" => a.speak = true,
+            "--say" => a.say = Some(val()?),
             "--source" => a.source = Some(val()?),
             "-h" | "--help" => {
                 println!(
-                    "subtext-live [--replay talk.wav | --stdin | --pid N | N] [--target spa_Latn] [--source auto|en|..] [--report latency.json]\n\n\
+                    "subtext-live [--replay talk.wav | --stdin | --pid N | N] [--target spa_Latn] [--source auto|en|..] [--report latency.json] [--speak]\n\n\
                      Captures system audio (or one process) and writes translated captions to $SUBTEXT_HOME/feed.jsonl.\n\
-                     --replay plays a 16 kHz mono WAV at real-time speed to measure latency without capture."
+                     --replay plays a 16 kHz mono WAV at real-time speed to measure latency without capture.\n\
+                     --speak reads each final translation aloud with Kokoro (on-device); --say TEXT writes say.wav and exits."
                 );
                 std::process::exit(0);
             }
@@ -601,6 +617,10 @@ fn main() -> Result<()> {
     let models = std::env::var("SUBTEXT_MODELS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home.join("models"));
+    if let Some(text) = &args.say {
+        let tgt = args.target.as_deref().unwrap_or(DEFAULT_TARGET);
+        return voice::say_to_wav(&models, text, tgt, Path::new("say.wav"), tune.mt_threads);
+    }
     if let Some(path) = &args.bench_mt {
         return bench_mt(
             &models,
@@ -660,6 +680,7 @@ fn main() -> Result<()> {
         feed: Feed::open(&feed_path)?,
         stats: Mutex::default(),
         sticky: Mutex::default(),
+        speaker: voice::Speaker::new(&models, &home, tune.mt_threads, args.speak),
         tune,
     });
     let warm = ctx
@@ -691,6 +712,7 @@ fn main() -> Result<()> {
     }
 
     let vad = models::vad(&models, ctx.tune.min_silence_s, ctx.tune.max_utt_s)?;
+    let system_capture = matches!(args.input, Input::Capture { pid: None });
     let mut audio = Audio::open(args.input)?;
     let mut e = Loop {
         ctx: &ctx,
@@ -714,6 +736,10 @@ fn main() -> Result<()> {
         if samples.is_empty() {
             continue;
         }
+        let mut samples = samples;
+        if system_capture && ctx.speaker.gate && ctx.speaker.speaking() {
+            samples.fill(0.0); // our own voice is playing: keep the timeline, drop the sound
+        }
         e.buf.extend_from_slice(&samples);
         if e.buf.len() > 40 * SR {
             let cut = e.buf.len() - 30 * SR;
@@ -729,37 +755,43 @@ fn main() -> Result<()> {
             log("silent audio. If it never changes, allow System Audio Recording for this app in System Settings › Privacy & Security.");
         }
 
-        vad.accept_waveform(&samples);
+        // Feed the VAD 50 ms at a time so "speech already resumed" below means the pause really was
+        // short, even when a slow decode let seconds of audio pile up (that used to merge captions in
+        // different languages into one).
+        for chunk in samples.chunks(SR / 20) {
+            vad.accept_waveform(chunk);
 
-        // Finished segments: commit the caption.
-        while let Some(seg) = vad.front() {
-            let (seg_start, seg_len) = (seg.start(), seg.samples().len() as i64);
-            let seg_end = seg_start + seg_len;
-            vad.pop();
-            if let Some(u) = &utt {
-                if vad.detected() && seg_end - u.start < secs(2.0 * t.max_utt_s) {
-                    continue; // speech already resumed after a short pause: keep this caption growing
+            // Finished segments: commit the caption.
+            while let Some(seg) = vad.front() {
+                let (seg_start, seg_len) = (seg.start(), seg.samples().len() as i64);
+                let seg_end = seg_start + seg_len;
+                vad.pop();
+                if let Some(u) = &utt {
+                    if vad.detected() && seg_end - u.start < secs(2.0 * t.max_utt_s) {
+                        continue; // speech already resumed after a short pause: keep this caption growing
+                    }
                 }
-            }
-            let mut u = match utt.take() {
-                Some(u) => u,
-                None => {
-                    let mut u = e.start_utt(seg_start - pad);
-                    u.speech_start = seg_start;
-                    u
+                let mut u = match utt.take() {
+                    Some(u) => u,
+                    None => {
+                        let mut u = e.start_utt(seg_start - pad);
+                        u.speech_start = seg_start;
+                        u
+                    }
+                };
+                e.maybe_lid(&mut u, true, &lid_tx);
+                e.use_guess(&u);
+                {
+                    let mut st = u.sh.st.lock().unwrap();
+                    st.final_audio = e.clip(seg_start - pad, seg_end + pad).to_vec();
+                    st.final_engine = st.engine;
+                    st.onset = Some(audio.wall_at(u.speech_start));
+                    st.end_wall = Some(audio.wall_at(seg_end));
                 }
-            };
-            e.maybe_lid(&mut u, true, &lid_tx);
-            e.use_guess(&u);
-            {
-                let mut st = u.sh.st.lock().unwrap();
-                st.final_audio = e.clip(seg_start - pad, seg_end + pad).to_vec();
-                st.final_engine = st.engine;
-                st.onset = Some(audio.wall_at(u.speech_start));
-                st.end_wall = Some(audio.wall_at(seg_end));
-            }
-            let (text, covered) =
-                if u.sh.engine() == Engine::Parakeet && !u.text.is_empty() && u.decoded_to >= seg_end + secs(0.25) {
+                let (text, covered) = if u.sh.engine() == Engine::Parakeet
+                    && !u.text.is_empty()
+                    && u.decoded_to >= seg_end + secs(0.25)
+                {
                     // The last draft already heard all of it: commit without decoding again. It may have
                     // heard a little past the pause too, so the next caption starts after it.
                     (u.text.clone(), u.decoded_to)
@@ -767,19 +799,20 @@ fn main() -> Result<()> {
                     let text = e.decode(&mut u, seg_end + pad, true);
                     (text, seg_end.max(u.commit_idx))
                 };
-            last_end = covered;
-            if vad.detected() {
-                utt = Some(e.start_utt(covered)); // forced split of a long run of speech
-            }
-            if text.is_empty() {
-                if !u.text.is_empty() {
-                    ctx.feed.write(&u.sh, "", Some(String::new()), true); // drafts turned out to be noise
+                last_end = covered;
+                if vad.detected() {
+                    utt = Some(e.start_utt(covered)); // forced split of a long run of speech
                 }
-                continue;
+                if text.is_empty() {
+                    if !u.text.is_empty() {
+                        ctx.feed.write(&u.sh, "", Some(String::new()), true); // drafts turned out to be noise
+                    }
+                    continue;
+                }
+                u.sh.st.lock().unwrap().text = text.clone();
+                ctx.feed.write(&u.sh, &text, None, false);
+                mt.submit(&u.sh, text, true);
             }
-            u.sh.st.lock().unwrap().text = text.clone();
-            ctx.feed.write(&u.sh, &text, None, false);
-            mt.submit(&u.sh, text, true);
         }
 
         // Speech in progress: draft it every DECODE_MS of new audio.

@@ -29,6 +29,16 @@ mkdir -p "$MODELS/hymt2"
 [ -s "$H" ] || curl -L --fail --retry 3 -o "$H" \
   https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf
 
+# Spoken output: macOS uses its own voices (nothing to download). Kokoro 82M (English, Chinese)
+# is the open-model voice elsewhere, or on macOS with SUBTEXT_VOICE=kokoro.
+TTS_REL=https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models
+if [ "$(uname)" != Darwin ] || [ "${SUBTEXT_VOICE:-}" = kokoro ]; then
+  if [ ! -s "$MODELS/kokoro-int8-multi-lang-v1_0/model.int8.onnx" ]; then
+    curl -L --fail --retry 3 -o "$MODELS/kokoro.tar.bz2" "$TTS_REL/kokoro-int8-multi-lang-v1_0.tar.bz2"
+    tar xjf "$MODELS/kokoro.tar.bz2" -C "$MODELS" && rm "$MODELS/kokoro.tar.bz2"
+  fi
+fi
+
 # Optional NLLB-200 600M, converted once to CTranslate2 int8 (pulls torch for the conversion only).
 N="$MODELS/nllb-600m-ct2"
 if [ ! -s "$N/model.bin" ] && command -v uv >/dev/null; then

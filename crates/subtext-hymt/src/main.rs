@@ -96,7 +96,26 @@ impl HyMt {
     }
 }
 
-fn main() -> Result<()> {
+extern "C" {
+    fn _exit(code: i32) -> !;
+}
+
+fn main() {
+    let code = match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("subtext-hymt: {e:#}");
+            1
+        }
+    };
+    let _ = std::io::stdout().flush();
+    // Skip C++ static destructors: ggml's Metal device asserts while it is freed at exit
+    // (GGML_ASSERT rsets count == 0), which prints a backtrace and leaves a crash report.
+    // SAFETY: _exit only ends the process; all output has been flushed above.
+    unsafe { _exit(code) }
+}
+
+fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let gguf = args
         .next()

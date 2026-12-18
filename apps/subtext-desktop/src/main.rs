@@ -37,6 +37,7 @@ fn main() {
             // Defaults for a self-contained app; run.sh-style env overrides still win.
             let paths = Paths::from_env();
             let _ = std::fs::create_dir_all(&paths.home);
+            let speak_file = paths.home.join("speak");
             for (key, file) in [
                 ("SUBTEXT_FEED", "feed.jsonl"),
                 ("SUBTEXT_LANG_FILE", "target_lang"),
@@ -70,6 +71,11 @@ fn main() {
             });
             app.manage(engine.clone());
             let original = CheckMenuItem::with_id(app, "original", "Show original", true, false, None::<&str>)?;
+            // Read translations aloud with an on-device voice; the engine re-reads this file per caption.
+            let speaking = std::fs::read_to_string(&speak_file)
+                .map(|s| s.trim() == "on")
+                .unwrap_or(false);
+            let speak = CheckMenuItem::with_id(app, "speak", "Speak translations", true, speaking, None::<&str>)?;
             let sizes = [("s", "Small"), ("m", "Medium"), ("l", "Large")].map(|(id, label)| {
                 CheckMenuItem::with_id(app, format!("size-{id}"), label, true, id == "m", None::<&str>)
             });
@@ -155,6 +161,7 @@ fn main() {
                     &lang_menu,
                     &src_menu,
                     &original,
+                    &speak,
                     &size_menu,
                     &quit,
                 ],
@@ -162,6 +169,7 @@ fn main() {
             let langs_c = langs.clone();
 
             let (original_c, sizes_c, ctl_c, engine_c) = (original.clone(), sizes.clone(), ctl.clone(), engine.clone());
+            let speak_c = speak.clone();
             let mut tray =
                 TrayIconBuilder::new()
                     .menu(&menu)
@@ -173,6 +181,10 @@ fn main() {
                             } else {
                                 engine_c.start();
                             }
+                        }
+                        "speak" => {
+                            let on = speak_c.is_checked().unwrap_or(false);
+                            let _ = std::fs::write(&speak_file, if on { "on" } else { "off" });
                         }
                         "original" => {
                             let on = original_c.is_checked().unwrap_or(false);
