@@ -333,10 +333,11 @@ impl Mt {
             }
             if is_final && ctx.source() == "auto" {
                 // The language check heard only the start of the caption ("Buenas tardes" came back
-                // as English). A long final transcript in a clearly different language overrules it.
+                // as English), or the language just changed. A long final transcript in a clearly
+                // different language overrules it, and the next caption goes to the right model.
                 if let Some(l) = langs::lang_from_text_sure(&text) {
                     let mut st = sh.st.lock().unwrap();
-                    if st.lang.as_deref() != Some(l) && parakeet_speaks(l) == (st.engine != Some(Engine::Qwen)) {
+                    if st.lang.as_deref() != Some(l) {
                         log(format!(
                             "language: {} -> {l} from the final transcript",
                             st.lang.as_deref().unwrap_or("?")
@@ -775,6 +776,10 @@ fn main() -> Result<()> {
     let pad = secs(t.pad_s);
     let mut utt: Option<Utt> = None;
     let mut last_end: i64 = 0; // absolute sample index where the last caption's audio ended
+                               // Where the VAD first said "speech" for a caption not started yet. A slow decode can leave
+                               // seconds of audio to catch up on; anchoring the caption here, not at the end of that audio,
+                               // keeps its first words (Hindi captions lost the start of most sentences).
+    let mut onset_at: Option<i64> = None;
     let mut draft_cost = 0.0f32; // smoothed seconds per draft decode
     let mut loud = false;
     let mut last_quiet_log: Option<Instant> = None;
@@ -809,8 +814,10 @@ fn main() -> Result<()> {
         // Feed the VAD 50 ms at a time so "speech already resumed" below means the pause really was
         // short, even when a slow decode let seconds of audio pile up (that used to merge captions in
         // different languages into one).
+        let mut chunk_end = now_idx - samples.len() as i64;
         for chunk in samples.chunks(SR / 20) {
             vad.accept_waveform(chunk);
+            chunk_end += chunk.len() as i64;
 
             // Finished segments: commit the caption.
             while let Some(seg) = vad.front() {
@@ -864,6 +871,11 @@ fn main() -> Result<()> {
                 ctx.feed.write(&u.sh, &text, None, false);
                 mt.submit(&u.sh, text, true);
             }
+            if utt.is_some() || !vad.detected() {
+                onset_at = None;
+            } else if onset_at.is_none() {
+                onset_at = Some(chunk_end);
+            }
         }
 
         // Speech in progress: draft it every DECODE_MS of new audio.
@@ -871,7 +883,8 @@ fn main() -> Result<()> {
             if utt.is_none() {
                 // Silero needs min_speech_duration to fire; start a little before that, but never
                 // leave a gap after a caption that was just cut (long speech is split without a pause).
-                let mut start = e.buf_start.max(now_idx - secs(0.2 + 0.1 + t.pad_s));
+                let anchor = onset_at.take().unwrap_or(now_idx);
+                let mut start = e.buf_start.max(anchor - secs(0.2 + 0.1 + t.pad_s));
                 if (0..secs(0.5)).contains(&(start - last_end)) {
                     start = last_end;
                 }
@@ -881,9 +894,8 @@ fn main() -> Result<()> {
             e.maybe_lid(u, false, &lid_tx);
             // Back off when decoding is slow so drafts never starve the final or translation, but
             // never before the first words of a caption are on screen: that wait is the latency people see.
-            // Qwen3-ASR re-decodes the whole utterance each time, so it always backs off.
-            let qwen = u.sh.engine() == Engine::Qwen;
-            let every = if u.text.is_empty() && !qwen {
+            // (Qwen3-ASR re-decodes the whole utterance each time, but the first draft is short.)
+            let every = if u.text.is_empty() {
                 t.decode_s
             } else {
                 t.decode_s.max(2.0 * draft_cost)
