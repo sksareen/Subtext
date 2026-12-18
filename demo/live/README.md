@@ -51,6 +51,8 @@ Changes apply from the next caption. `./run.sh <pid>` captions a single app.
   `subtext-desktop` started with `SUBTEXT_FEED` tails that file; `SUBTEXT_LANG_FILE` and `SUBTEXT_SRC_FILE`
   are where its menus write the target and spoken language.
 - Threads: `ASR_THREADS` (default 4) for speech, `MT_THREADS` (default the same) for translation.
+- `SUBTEXT_MT=hymt|nllb` picks the translator. Default: Hy-MT2 on macOS (Metal); NLLB elsewhere when
+  installed, since Hy-MT2 on a CPU alone takes seconds per sentence (cloud replay: 14 s to first translation).
 
 State lives in `~/.subtext` (`SUBTEXT_HOME`), models in `~/.subtext/models` (`SUBTEXT_MODELS`).
 

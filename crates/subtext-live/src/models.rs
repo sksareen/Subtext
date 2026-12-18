@@ -322,9 +322,22 @@ pub struct Translate {
 
 impl Translate {
     pub fn load(models: &Path, threads: usize) -> Result<Self> {
-        let hymt = HyMt::load(models, threads)
-            .map_err(|e| eprintln!("Hy-MT2 unavailable ({e}); using NLLB"))
-            .ok();
+        // SUBTEXT_MT=nllb skips Hy-MT2. Default: Hy-MT2 on macOS (llama.cpp on Metal); elsewhere NLLB
+        // when it is installed, because Hy-MT2 on a CPU alone takes seconds per sentence.
+        let choice = std::env::var("SUBTEXT_MT").unwrap_or_default();
+        let nllb_installed = models.join("nllb-600m-ct2/model.bin").exists();
+        let want_hymt = match choice.as_str() {
+            "nllb" => false,
+            "hymt" => true,
+            _ => cfg!(target_os = "macos") || !nllb_installed,
+        };
+        let hymt = if want_hymt {
+            HyMt::load(models, threads)
+                .map_err(|e| eprintln!("Hy-MT2 unavailable ({e}); using NLLB"))
+                .ok()
+        } else {
+            None
+        };
         let nllb = Nllb::load(models, threads)
             .map_err(|e| eprintln!("NLLB unavailable ({e})"))
             .ok();
