@@ -67,7 +67,7 @@ More detail: [demo/live/README.md](demo/live/README.md), [docs/speech-bakeoff.md
 
 ## Latency
 
-Measured on an M2 MacBook Air, replaying a 160 s English clip into Spanish. Milliseconds, p50 / p95:
+Measured on an M2 MacBook Pro, replaying a 160 s English clip into Spanish. Milliseconds, p50 / p95:
 
 | | p50 | p95 |
 | --- | ---: | ---: |

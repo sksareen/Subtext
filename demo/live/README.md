@@ -70,7 +70,7 @@ SUBTEXT_EARS_CMD="python replay.py talk.wav" uv run python live.py   # the Pytho
 target/release/subtext-live --bench-mt sentences.txt                 # translation alone, per sentence
 ```
 
-| | v0.1 (M2 Air) | v0.2 Python (cloud) | v0.3 Rust (cloud) |
+| | v0.1 (M2 MacBook Pro) | v0.2 Python (cloud) | v0.3 Rust (cloud) |
 |---|---|---|---|
 | First words on screen | 3,900 ms avg, 5,900 ms worst | 723 ms p50, 1,519 ms p95 | 580 to 627 ms p50, 1,055 to 1,070 ms p95 |
 | First translation | same as above | 1,222 ms p50, 3,792 ms p95 | 5,048 to 6,407 ms p50 |
@@ -81,7 +81,7 @@ Cloud = 4 vCPU Intel Xeon, no GPU, same replay for both engines: 15 LibriSpeech 
 English to Spanish, spoken language pinned). First words are now faster than Python's: the first draft of a caption
 no longer waits for the slow-decode back-off (live.py has the same fix now). Translation is slower on this box
 only because the Python CTranslate2 wheel ships Intel MKL and the Rust build uses ruy; on Apple Silicon
-both use Apple Accelerate. On an M2 Air, before the first-words fix: translation alone 998 ms (Rust) vs
+both use Apple Accelerate. On an M2 MacBook Pro, before the first-words fix: translation alone 998 ms (Rust) vs
 1,089 ms (Python) per sentence; first words 1,169 ms vs 508 ms p50. Re-measure with:
 `demo/live/run.sh --replay talk.wav --source en`.
 
