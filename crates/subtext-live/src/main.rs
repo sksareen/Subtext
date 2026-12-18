@@ -1,7 +1,7 @@
 //! subtext-live: translated captions for any audio on this computer, in one native binary.
 //!
-//! system audio -> Silero VAD -> Parakeet TDT v3 (or Whisper for other languages) -> NLLB-200 ->
-//! caption feed. A Rust port of demo/live/live.py v0.2 with the same behaviour and tuning, minus
+//! system audio -> Silero VAD -> Parakeet TDT v3 (or Qwen3-ASR for other languages) -> Hy-MT2 1.8B
+//! (NLLB-200 for Hindi and languages Hy-MT2 lacks) -> caption feed. A Rust port of demo/live/live.py v0.2 with the same behaviour and tuning, minus
 //! Python, uv and whisper-server:
 //!
 //! - Silero VAD gates speech and finalizes each utterance at the first 0.35 s pause.
@@ -9,7 +9,7 @@
 //!   decodes agree on (LocalAgreement-2), outside the last second, are locked, so each draft only
 //!   re-decodes the unlocked tail plus 0.6 s of context.
 //! - Translation runs on its own thread, finals first, then only the newest draft.
-//! - In auto mode, Whisper's language-ID head names the spoken language in the background.
+//! - In auto mode, the spoken language is identified in the background (Qwen3-ASR names it).
 //!
 //! Captions are JSON lines appended to $SUBTEXT_HOME/feed.jsonl, which subtext-desktop tails.
 
@@ -32,7 +32,7 @@ use anyhow::{bail, Result};
 
 use audio::{Audio, Input};
 use langs::{nllb_code, parakeet_speaks};
-use models::{LangId, Nllb, Parakeet, TimedWord, Whisper};
+use models::{LangId, Parakeet, Qwen3Asr, TimedWord, Translate};
 use text::{clean, norm};
 
 pub const SR: usize = 16_000;
@@ -89,7 +89,7 @@ fn secs(s: f32) -> i64 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Engine {
     Parakeet,
-    Whisper,
+    Qwen,
 }
 
 /// The part of an utterance the translation and language-ID threads also touch.
@@ -212,9 +212,9 @@ struct Ctx {
     fixed_target: Option<String>,
     fixed_source: Option<String>,
     parakeet: Option<Parakeet>,
-    whisper: Option<Whisper>,
+    qwen: Option<Qwen3Asr>,
     lid: Option<LangId>,
-    nllb: Nllb,
+    mt: Translate,
     feed: Feed,
     stats: Mutex<Stats>,
     sticky: Mutex<Option<String>>,
@@ -235,7 +235,7 @@ impl Ctx {
             .clone()
             .unwrap_or_else(|| read_trimmed(&self.lang_file, DEFAULT_TARGET))
     }
-    /// Whisper code of the spoken language, or "auto".
+    /// ISO 639-1 code of the spoken language, or "auto".
     fn source(&self) -> String {
         self.fixed_source
             .clone()
@@ -289,11 +289,11 @@ impl Mt {
                     .wait_timeout_while(sh.st.lock().unwrap(), Duration::from_secs(3), |s| !s.lang_ready)
                     .unwrap()
                     .0;
-                let redo = st.engine == Some(Engine::Whisper) && st.final_engine == Some(Engine::Parakeet);
+                let redo = st.engine == Some(Engine::Qwen) && st.final_engine == Some(Engine::Parakeet);
                 let audio = if redo { st.final_audio.clone() } else { Vec::new() };
                 drop(st);
-                if let (true, Some(w)) = (redo, &ctx.whisper) {
-                    // The check found a language Parakeet does not speak: redo this one with Whisper.
+                if let (true, Some(w)) = (redo, &ctx.qwen) {
+                    // The check found a language Parakeet does not speak: redo this one with Qwen3-ASR.
                     let (t, _) = w.transcribe(&audio);
                     if !t.is_empty() {
                         text = t;
@@ -306,17 +306,19 @@ impl Mt {
                 (st.lang.clone(), st.text.clone())
             };
             let src = lang.as_deref().and_then(nllb_code);
-            let (mut original, out) = match src {
-                Some(s) if s == tgt => (String::new(), Some(text.clone())), // already in the target language
-                None if is_final => (String::new(), Some(text.clone())),
-                None => (text.clone(), None), // language unknown yet: original only
-                Some(s) => match ctx.nllb.translate(&text, s, &tgt) {
+            let known = src.is_some() || !ctx.mt.needs_source(&tgt);
+            let (mut original, out) = if src == Some(tgt.as_str()) || (!known && is_final) {
+                (String::new(), Some(text.clone())) // already in the target language, or no way to translate
+            } else if !known {
+                (text.clone(), None) // language unknown yet: original only
+            } else {
+                match ctx.mt.translate(&text, src, &tgt) {
                     Ok(t) => (text.clone(), Some(t)),
                     Err(e) => {
                         log(format!("translate failed: {e}"));
                         (text.clone(), Some(text.clone()))
                     }
-                },
+                }
             };
             if !is_final && !original.is_empty() && !newest.is_empty() {
                 original = newest; // the source line shows the newest draft
@@ -358,7 +360,11 @@ fn record(ctx: &Ctx, sh: &Shared, text: &str, out: &str, tgt: &str) {
 
 fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
     for (sh, samples) in jobs {
-        let found = ctx.lid.as_ref().and_then(|l| l.detect(&samples));
+        let found = match (&ctx.lid, &ctx.qwen) {
+            (Some(l), _) => l.detect(&samples),
+            (None, Some(q)) => Some(q.transcribe(&samples).1).filter(|l| !l.is_empty()),
+            _ => None,
+        };
         let lang = match found {
             Some(l) => l,
             None => {
@@ -370,7 +376,7 @@ fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
             }
         };
         *ctx.sticky.lock().unwrap() = Some(lang.clone());
-        let engine = (!parakeet_speaks(&lang) && ctx.whisper.is_some()).then_some(Engine::Whisper);
+        let engine = (!parakeet_speaks(&lang) && ctx.qwen.is_some()).then_some(Engine::Qwen);
         sh.set_lang(lang, engine);
     }
 }
@@ -406,9 +412,9 @@ impl Loop<'_> {
             ctx.sticky.lock().unwrap().clone()
         };
         let parakeet_ok = lang.as_deref().map_or(true, parakeet_speaks);
-        let engine = match (&ctx.parakeet, &ctx.whisper) {
+        let engine = match (&ctx.parakeet, &ctx.qwen) {
             (Some(_), _) if parakeet_ok => Engine::Parakeet,
-            (_, Some(_)) => Engine::Whisper,
+            (_, Some(_)) => Engine::Qwen,
             _ => Engine::Parakeet,
         };
         let st = UttState {
@@ -498,7 +504,7 @@ impl Loop<'_> {
         if u.sh.engine() == Engine::Parakeet && self.ctx.parakeet.is_some() {
             return self.decode_parakeet(u, end, is_final);
         }
-        let Some(w) = &self.ctx.whisper else {
+        let Some(w) = &self.ctx.qwen else {
             return String::new();
         };
         let (text, lang) = w.transcribe(self.clip(u.start, end));
@@ -510,7 +516,7 @@ impl Loop<'_> {
         text
     }
 
-    /// Auto mode on Parakeet: ask Whisper's language ID which language this is, in the background.
+    /// Auto mode on Parakeet: identify the language in the background.
     fn maybe_lid(&self, u: &mut Utt, is_final: bool, jobs: &mpsc::Sender<(Arc<Shared>, Vec<f32>)>) {
         if u.lid_started || u.sh.engine() != Engine::Parakeet || self.ctx.source() != "auto" {
             return;
@@ -609,42 +615,32 @@ fn main() -> Result<()> {
         Ok(p) => Some(p),
         Err(e) => {
             log(format!(
-                "Parakeet unavailable ({e}); using Whisper for every language (slower)."
+                "Parakeet unavailable ({e}); using Qwen3-ASR for every language (slower)."
             ));
             None
         }
     };
+    // Optional: Whisper tiny's language-ID head is cheaper than asking Qwen3-ASR. Without it, auto
+    // mode asks Qwen3-ASR, which names the language as it transcribes.
     let lid_dir = std::env::var("SUBTEXT_LID_MODEL")
         .map(PathBuf::from)
         .unwrap_or_else(|_| models.join("sherpa-onnx-whisper-tiny"));
-    let lid = LangId::load(&lid_dir, 1)
+    let lid = if lid_dir.exists() {
+        LangId::load(&lid_dir, 1).ok()
+    } else {
+        None
+    };
+    let qwen = Qwen3Asr::load(&models, tune.threads)
         .map_err(|e| {
             log(format!(
-                "language ID unavailable ({e}); pin the spoken language instead."
+                "Qwen3-ASR unavailable ({e}); only Parakeet's 25 languages will be captioned."
             ))
         })
         .ok();
-    let whisper_dir = std::env::var("SUBTEXT_WHISPER_MODEL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| models.join("sherpa-onnx-whisper-turbo"));
-    let whisper = Whisper::load(&whisper_dir, tune.threads)
-        .or_else(|e| {
-            log(format!(
-                "{e}; non-European languages use {} (lower quality)",
-                lid_dir.display()
-            ));
-            Whisper::load(&lid_dir, tune.threads)
-        })
-        .map_err(|e| {
-            log(format!(
-                "Whisper unavailable ({e}); only Parakeet's 25 languages will be captioned."
-            ))
-        })
-        .ok();
-    if parakeet.is_none() && whisper.is_none() {
+    if parakeet.is_none() && qwen.is_none() {
         bail!("no speech model found in {} (run demo/live/setup.sh)", models.display());
     }
-    let nllb = Nllb::load(&models, tune.mt_threads)?;
+    let mt = Translate::load(&models, tune.mt_threads)?;
     let feed_path = std::env::var("SUBTEXT_FEED")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home.join("feed.jsonl"));
@@ -658,15 +654,17 @@ fn main() -> Result<()> {
         fixed_target: args.target,
         fixed_source: args.source,
         parakeet,
-        whisper,
+        qwen,
         lid,
-        nllb,
+        mt,
         feed: Feed::open(&feed_path)?,
         stats: Mutex::default(),
         sticky: Mutex::default(),
         tune,
     });
-    let warm = ctx.nllb.translate("Hello, how are you?", "eng_Latn", &ctx.target())?;
+    let warm = ctx
+        .mt
+        .translate("Hello, how are you?", Some("eng_Latn"), &ctx.target())?;
     log(format!(
         "models ready in {} ms; translator says: {warm}",
         t0.elapsed().as_millis()
@@ -799,7 +797,9 @@ fn main() -> Result<()> {
             e.maybe_lid(u, false, &lid_tx);
             // Back off when decoding is slow so drafts never starve the final or translation, but
             // never before the first words of a caption are on screen: that wait is the latency people see.
-            let every = if u.text.is_empty() {
+            // Qwen3-ASR re-decodes the whole utterance each time, so it always backs off.
+            let qwen = u.sh.engine() == Engine::Qwen;
+            let every = if u.text.is_empty() && !qwen {
                 t.decode_s
             } else {
                 t.decode_s.max(2.0 * draft_cost)
@@ -869,12 +869,12 @@ fn main() -> Result<()> {
 
 /// Translation alone: per-sentence latency for each line of `path`, English to `tgt`.
 fn bench_mt(models: &Path, path: &Path, tgt: &str, threads: usize) -> Result<()> {
-    let nllb = Nllb::load(models, threads)?;
-    nllb.translate("Hello, how are you?", "eng_Latn", tgt)?;
+    let mt = Translate::load(models, threads)?;
+    mt.translate("Hello, how are you?", Some("eng_Latn"), tgt)?;
     let mut ms = Vec::new();
     for line in std::fs::read_to_string(path)?.lines().filter(|l| !l.trim().is_empty()) {
         let t = Instant::now();
-        let out = nllb.translate(line, "eng_Latn", tgt)?;
+        let out = mt.translate(line, Some("eng_Latn"), tgt)?;
         ms.push(t.elapsed().as_secs_f64() * 1000.0);
         eprintln!("{:6.0} ms  {out}", ms.last().unwrap());
     }

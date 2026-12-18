@@ -1,6 +1,6 @@
 [package]
 name = "subtext-live"
-description = "Subtext live captions engine: system audio -> Silero VAD -> streaming Parakeet / Whisper -> NLLB-200 -> caption feed"
+description = "Subtext live captions engine: system audio -> Silero VAD -> streaming Parakeet / Qwen3-ASR -> Hy-MT2 / NLLB-200 -> caption feed"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

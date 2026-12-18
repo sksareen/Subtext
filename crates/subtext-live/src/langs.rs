@@ -58,6 +58,111 @@ const PARAKEET: &[&str] = &[
     "sk", "sl", "es", "sv", "ru", "uk",
 ];
 
+/// Whisper code <-> English name, for models that report or want full names.
+const NAMES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("hi", "Hindi"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("zh", "Chinese"),
+    ("ar", "Arabic"),
+    ("ru", "Russian"),
+    ("tr", "Turkish"),
+    ("nl", "Dutch"),
+    ("pl", "Polish"),
+    ("uk", "Ukrainian"),
+    ("vi", "Vietnamese"),
+    ("id", "Indonesian"),
+    ("th", "Thai"),
+    ("bn", "Bengali"),
+    ("ur", "Urdu"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("mr", "Marathi"),
+    ("gu", "Gujarati"),
+    ("fa", "Persian"),
+    ("he", "Hebrew"),
+    ("cs", "Czech"),
+    ("ms", "Malay"),
+    ("tl", "Filipino"),
+    ("km", "Khmer"),
+    ("my", "Burmese"),
+    ("el", "Greek"),
+    ("sv", "Swedish"),
+    ("da", "Danish"),
+    ("fi", "Finnish"),
+    ("ro", "Romanian"),
+    ("hu", "Hungarian"),
+    ("yue", "Cantonese"),
+];
+
+/// Hy-MT2 1.8B's 33 languages (Whisper codes; Cantonese and minority languages left out).
+const HYMT: &[&str] = &[
+    "zh", "en", "fr", "pt", "es", "ja", "tr", "ru", "ar", "ko", "th", "it", "de", "vi", "ms", "id", "tl", "hi", "pl",
+    "cs", "nl", "km", "my", "fa", "gu", "ur", "te", "mr", "he", "bn", "ta", "uk",
+];
+
+/// A language as a model reported it ("Chinese", "zh", "<|zh|>") -> Whisper code, or "".
+pub fn code_from_name(raw: &str) -> String {
+    let t = raw.trim().trim_matches(|c: char| !c.is_alphanumeric());
+    if t.is_empty() {
+        return String::new();
+    }
+    if let Some((c, _)) = NAMES
+        .iter()
+        .find(|(c, n)| n.eq_ignore_ascii_case(t) || c.eq_ignore_ascii_case(t))
+    {
+        return c.to_string();
+    }
+    if t.len() <= 3 && t.chars().all(|c| c.is_ascii_alphabetic()) {
+        return t.to_ascii_lowercase();
+    }
+    String::new()
+}
+
+/// Language from the writing system of a transcript, for scripts that name one language well
+/// enough for routing and translation: kana means Japanese, Hangul Korean, Han alone Chinese, and so on.
+/// Latin and Cyrillic text returns None.
+pub fn lang_from_script(text: &str) -> Option<&'static str> {
+    let mut counts = [0usize; 8];
+    for c in text.chars() {
+        let i = match c as u32 {
+            0x3040..=0x30FF => 0,                   // kana
+            0xAC00..=0xD7AF | 0x1100..=0x11FF => 1, // Hangul
+            0x4E00..=0x9FFF | 0x3400..=0x4DBF => 2, // Han
+            0x0900..=0x097F => 3,                   // Devanagari
+            0x0600..=0x06FF => 4,                   // Arabic
+            0x0E00..=0x0E7F => 5,                   // Thai
+            0x0590..=0x05FF => 6,                   // Hebrew
+            0x0980..=0x09FF => 7,                   // Bengali
+            _ => continue,
+        };
+        counts[i] += 1;
+    }
+    if counts[0] > 0 {
+        return Some("ja");
+    }
+    let (i, n) = counts.iter().enumerate().max_by_key(|(_, n)| **n)?;
+    if *n == 0 {
+        return None;
+    }
+    Some(["ja", "ko", "zh", "hi", "ar", "th", "he", "bn"][i])
+}
+
+/// English name Hy-MT2 wants for an NLLB target code, if Hy-MT2 translates into it.
+pub fn hymt_target(nllb: &str) -> Option<&'static str> {
+    let (code, _) = NLLB.iter().find(|(_, n)| *n == nllb)?;
+    if !HYMT.contains(code) {
+        return None;
+    }
+    NAMES.iter().find(|(c, _)| c == code).map(|(_, n)| *n)
+}
+
 pub fn nllb_code(whisper: &str) -> Option<&'static str> {
     NLLB.iter().find(|(w, _)| *w == whisper).map(|(_, n)| *n)
 }
@@ -76,6 +181,17 @@ mod tests {
         assert_eq!(nllb_code("xx"), None);
         assert!(parakeet_speaks("de"));
         assert!(!parakeet_speaks("ja"));
+        assert_eq!(lang_from_script("抜群の運動神経"), Some("ja"));
+        assert_eq!(lang_from_script("你好世界"), Some("zh"));
+        assert_eq!(lang_from_script("안녕하세요"), Some("ko"));
+        assert_eq!(lang_from_script("नमस्ते"), Some("hi"));
+        assert_eq!(lang_from_script("hello"), None);
+        assert_eq!(code_from_name("Chinese"), "zh");
+        assert_eq!(code_from_name("<|ja|>"), "ja");
+        assert_eq!(code_from_name(""), "");
+        assert_eq!(hymt_target("spa_Latn"), Some("Spanish"));
+        assert_eq!(hymt_target("jpn_Jpan"), Some("Japanese"));
+        assert_eq!(hymt_target("swh_Latn"), None);
         // Every Parakeet language can be translated.
         assert!(PARAKEET.iter().all(|l| nllb_code(l).is_some()));
     }

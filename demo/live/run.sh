@@ -13,11 +13,11 @@ export SUBTEXT_MODELS=${SUBTEXT_MODELS:-$SUBTEXT_HOME/models}
 ENGINE=${SUBTEXT_ENGINE:-rust}
 mkdir -p "$SUBTEXT_HOME"
 
-need=("$REPO/target/release/subtext-desktop" "$SUBTEXT_MODELS/nllb-600m-ct2/model.bin" "$SUBTEXT_MODELS/silero_vad.onnx")
+need=("$REPO/target/release/subtext-desktop" "$SUBTEXT_MODELS/silero_vad.onnx")
 if [ "$ENGINE" = python ]; then
-  need+=("$REPO/target/release/examples/ears-stream" "$SUBTEXT_MODELS/ggml-large-v3-turbo-q5_0.bin")
+  need+=("$REPO/target/release/examples/ears-stream" "$SUBTEXT_MODELS/ggml-large-v3-turbo-q5_0.bin" "$SUBTEXT_MODELS/nllb-600m-ct2/model.bin")
 else
-  need+=("$REPO/target/release/subtext-live" "$SUBTEXT_MODELS/nllb-600m-ct2/tokenizer.json")
+  need+=("$REPO/target/release/subtext-live" "$REPO/target/release/subtext-hymt" "$SUBTEXT_MODELS/hymt2/Hy-MT2-1.8B-Q4_K_M.gguf")
 fi
 for f in "${need[@]}"; do
   [ -e "$f" ] || { echo "Missing $f. Run ./setup.sh first."; exit 1; }

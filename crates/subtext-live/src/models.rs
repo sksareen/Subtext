@@ -98,26 +98,31 @@ impl Parakeet {
     }
 }
 
-/// Whisper for the languages Parakeet does not speak. Language is detected per clip.
-pub struct Whisper(OfflineRecognizer);
+/// Qwen3-ASR 0.6B for the languages Parakeet does not speak (Chinese, Japanese, Korean, Hindi,
+/// Arabic, ...). It detects the language itself and reports it.
+pub struct Qwen3Asr(OfflineRecognizer);
 
-impl Whisper {
-    pub fn load(dir: &Path, threads: usize) -> Result<Self> {
+pub const QWEN3_DIR: &str = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25";
+
+impl Qwen3Asr {
+    pub fn load(models: &Path, threads: usize) -> Result<Self> {
+        let dir = models.join(QWEN3_DIR);
         let mut config = OfflineRecognizerConfig::default();
         let m = &mut config.model_config;
-        m.whisper.encoder = path_str(&find_with_suffix(dir, "encoder.int8.onnx")?)?;
-        m.whisper.decoder = path_str(&find_with_suffix(dir, "decoder.int8.onnx")?)?;
-        m.whisper.task = Some("transcribe".into());
-        m.whisper.tail_paddings = -1;
-        m.tokens = path_str(&find_with_suffix(dir, "tokens.txt")?)?;
+        m.qwen3_asr.conv_frontend = path_str(&dir.join("conv_frontend.onnx"))?;
+        m.qwen3_asr.encoder = path_str(&dir.join("encoder.int8.onnx"))?;
+        m.qwen3_asr.decoder = path_str(&dir.join("decoder.int8.onnx"))?;
+        m.qwen3_asr.tokenizer = path_str(&dir.join("tokenizer"))?;
+        // Captions are short; a cap stops the rare repetition loop from running for seconds.
+        m.qwen3_asr.max_new_tokens = 160;
         m.num_threads = threads as i32;
         m.provider = Some("cpu".into());
         OfflineRecognizer::create(&config)
             .map(Self)
-            .ok_or_else(|| anyhow!("could not load Whisper from {}", dir.display()))
+            .ok_or_else(|| anyhow!("could not load Qwen3-ASR from {}", dir.display()))
     }
 
-    /// Cleaned text and the language Whisper reports (empty if it does not say).
+    /// Cleaned text and the language Qwen3-ASR reports, as a Whisper-style code ("zh"), or "".
     pub fn transcribe(&self, samples: &[f32]) -> (String, String) {
         if samples.len() < SR / 10 {
             return (String::new(), String::new());
@@ -126,10 +131,16 @@ impl Whisper {
         s.accept_waveform(SR as i32, samples);
         self.0.decode(&s);
         match s.get_result() {
-            Some(r) => (
-                clean(&r.text),
-                r.lang.trim_matches(|c| c == '<' || c == '>' || c == '|').to_string(),
-            ),
+            Some(r) => {
+                if std::env::var_os("SUBTEXT_DEBUG").is_some() {
+                    eprintln!("qwen3: lang={:?} text={:?}", r.lang, r.text);
+                }
+                let mut lang = crate::langs::code_from_name(&r.lang);
+                if lang.is_empty() {
+                    lang = crate::langs::lang_from_script(&r.text).unwrap_or_default().to_string();
+                }
+                (clean(&r.text), lang)
+            }
             None => (String::new(), String::new()),
         }
     }
@@ -239,5 +250,119 @@ impl Nllb {
         }
         cache.insert(key, out.clone());
         Ok(out)
+    }
+}
+
+/// Hy-MT2 1.8B in its own process (`subtext-hymt`, next to this binary). llama.cpp and the
+/// ONNX Runtime inside sherpa-onnx both carry C++ standard-library template code, and linked into one
+/// binary they corrupt each other's heap, so they never share an address space.
+pub struct HyMt {
+    io: Mutex<(std::process::ChildStdin, std::io::BufReader<std::process::ChildStdout>)>,
+    _child: std::process::Child,
+}
+
+impl HyMt {
+    pub fn load(models: &Path, threads: usize) -> Result<Self> {
+        use std::process::{Command, Stdio};
+        let gguf = models.join(HYMT_FILE);
+        if !gguf.exists() {
+            bail!("missing {} (run demo/live/setup.sh)", gguf.display());
+        }
+        let exe = std::env::current_exe()?.with_file_name("subtext-hymt");
+        let mut child = Command::new(&exe)
+            .arg(&gguf)
+            .arg(threads.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("starting {}", exe.display()))?;
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut ready = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut ready)?;
+        if ready.trim() != "ready" {
+            bail!("subtext-hymt failed to start");
+        }
+        Ok(Self {
+            io: Mutex::new((stdin, stdout)),
+            _child: child,
+        })
+    }
+
+    pub fn translate(&self, text: &str, target_name: &str) -> Result<String> {
+        use std::io::{BufRead, Write};
+        let mut g = self.io.lock().unwrap();
+        let req = serde_json::json!({"text": text, "target": target_name});
+        writeln!(g.0, "{req}")?;
+        g.0.flush()?;
+        let mut line = String::new();
+        if g.1.read_line(&mut line)? == 0 {
+            bail!("subtext-hymt exited");
+        }
+        let v: serde_json::Value = serde_json::from_str(&line)?;
+        match v.get("out").and_then(|o| o.as_str()) {
+            Some(o) => Ok(o.to_string()),
+            None => bail!(
+                "subtext-hymt: {}",
+                v.get("error").and_then(|e| e.as_str()).unwrap_or("bad reply")
+            ),
+        }
+    }
+}
+
+pub const HYMT_FILE: &str = "hymt2/Hy-MT2-1.8B-Q4_K_M.gguf";
+
+/// Hy-MT2 for the targets it covers (it won the bake-off), NLLB for the rest and for Hindi, where
+/// NLLB scored 9 chrF higher.
+pub struct Translate {
+    pub hymt: Option<HyMt>,
+    pub nllb: Option<Nllb>,
+    cache: Mutex<HashMap<(String, String), String>>,
+}
+
+impl Translate {
+    pub fn load(models: &Path, threads: usize) -> Result<Self> {
+        let hymt = HyMt::load(models, threads)
+            .map_err(|e| eprintln!("Hy-MT2 unavailable ({e}); using NLLB"))
+            .ok();
+        let nllb = Nllb::load(models, threads)
+            .map_err(|e| eprintln!("NLLB unavailable ({e})"))
+            .ok();
+        if hymt.is_none() && nllb.is_none() {
+            bail!(
+                "no translation model found in {} (run demo/live/setup.sh)",
+                models.display()
+            );
+        }
+        Ok(Self {
+            hymt,
+            nllb,
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// `src` and `tgt` are NLLB codes. Hy-MT2 does not need the source language.
+    pub fn translate(&self, text: &str, src: Option<&str>, tgt: &str) -> Result<String> {
+        let key = (text.to_string(), tgt.to_string());
+        if let Some(hit) = self.cache.lock().unwrap().get(&key) {
+            return Ok(hit.clone());
+        }
+        let hy = crate::langs::hymt_target(tgt).filter(|_| tgt != "hin_Deva" || self.nllb.is_none());
+        let out = match (hy, &self.hymt, &self.nllb, src) {
+            (Some(name), Some(h), _, _) => h.translate(text, name)?,
+            (_, _, Some(n), Some(src)) => n.translate(text, src, tgt)?,
+            (_, Some(h), _, _) => h.translate(text, crate::langs::hymt_target(tgt).unwrap_or("English"))?,
+            _ => bail!("no translator for {tgt} without a known source language"),
+        };
+        let mut cache = self.cache.lock().unwrap();
+        if cache.len() > 512 {
+            cache.clear();
+        }
+        cache.insert(key, out.clone());
+        Ok(out)
+    }
+
+    pub fn needs_source(&self, tgt: &str) -> bool {
+        !(self.hymt.is_some() && crate::langs::hymt_target(tgt).is_some() && (tgt != "hin_Deva" || self.nllb.is_none()))
     }
 }

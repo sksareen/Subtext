@@ -3,14 +3,16 @@
 Translated captions for any audio playing on your Mac, in a floating click-through window. Everything runs on your machine: no network calls after setup.
 
 ```
-system audio ──► Silero VAD ──► Parakeet v3 ──────────┬─► NLLB-200 ──► caption window
- (Core Audio tap)  utterances   (Whisper turbo for     │   600M int8    (Tauri, feed mode)
-                                other languages)       └─ draft every 0.4 s, final at each pause
+system audio ──► Silero VAD ──► Parakeet v3 ──────────┬─► Hy-MT2 1.8B ──► caption window
+ (Core Audio tap)  utterances   (Qwen3-ASR 0.6B for    │   (NLLB-200 for   (Tauri, feed mode)
+                                other languages)       │    Hindi)
+                                                       └─ draft every 0.4 s, final at each pause
 ```
 
 As of v0.3 the whole pipeline is one native binary, `subtext-live` (`crates/subtext-live`): no Python,
-no uv at run time, no whisper-server. Speech, VAD and language ID run on sherpa-onnx, translation on
-CTranslate2 (Apple Accelerate on Macs), the same runtimes the Python demo used. The Python engine
+no uv at run time, no whisper-server. Speech and VAD run on sherpa-onnx; translation on Hy-MT2 1.8B
+(llama.cpp, Metal on Macs) in a small helper process, `subtext-hymt` (llama.cpp and ONNX Runtime crash
+when linked into one binary), with NLLB-200 on CTranslate2 as the optional Hindi fallback. The Python engine
 (`live.py`) is still here: `SUBTEXT_ENGINE=python ./run.sh`.
 
 ## Run it
@@ -40,9 +42,10 @@ Changes apply from the next caption. `./run.sh <pid>` captions a single app.
   drafts stay cheap however long someone talks. At the first 0.35 s pause (`MIN_SILENCE_S`) the caption
   is committed, straight from the last draft when it already heard the end.
 - Speech runs on Parakeet TDT 0.6B v3 (int8) for its 25 European languages. Every other language goes to
-  Whisper turbo. In auto-detect mode Whisper tiny's language-ID head names the language of each
-  utterance in the background, so it never holds up the words.
-- Translation (NLLB-200, CTranslate2, greedy) runs on its own thread: finals first, then the newest draft.
+  Qwen3-ASR 0.6B. In auto-detect mode the first 3 s of each utterance are checked in the background
+  (Qwen3-ASR's transcript script: kana, Hangul, Han, Devanagari, Arabic, ...), so it never holds up the words.
+- Translation (Hy-MT2 1.8B, greedy; NLLB-200 into Hindi when installed) runs on its own thread: finals
+  first, then the newest draft. Hy-MT2 needs no source language.
   Source words appear immediately; the translation replaces them as soon as it is ready.
 - Captions are JSON lines in `~/.subtext/feed.jsonl`; a draft and its final share an `id`.
   `subtext-desktop` started with `SUBTEXT_FEED` tails that file; `SUBTEXT_LANG_FILE` and `SUBTEXT_SRC_FILE`
@@ -85,7 +88,7 @@ both use Apple Accelerate. On an M2 Air, before the first-words fix: translation
 ## Known limits
 
 - In auto-detect mode the first utterance after a language switch waits for the language check before it is translated; pin the language under Spoken language to skip that.
-- Whisper turbo runs on the CPU through ONNX Runtime, so non-European languages are slower than with whisper.cpp on Metal (the Python engine). Qwen3-ASR for Chinese, Japanese and Korean is the planned fix.
-- First-time setup still needs uv once to convert NLLB to CTranslate2.
+- Qwen3-ASR re-decodes the whole utterance for each draft (no word timestamps), so Chinese, Japanese and Korean drafts are slower than European ones.
+- Latin-script languages Parakeet does not speak (Turkish, Vietnamese, Indonesian, ...) are only routed to Qwen3-ASR when pinned under Spoken language.
 - Song lyrics are weak; spoken dialogue is good.
 - macOS only; the Windows capture path exists but this demo is untested there.

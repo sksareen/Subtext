@@ -1,8 +1,9 @@
 #!/bin/bash
 # One-time setup for Subtext live captions (macOS 14.4+, Apple Silicon).
 # Builds the native engine and caption window, and downloads the models into $SUBTEXT_MODELS:
-# Parakeet v3 + Silero VAD (~0.7 GB), Whisper tiny for language ID (0.1 GB), Whisper turbo for
-# languages Parakeet does not speak (0.6 GB) and NLLB-200 600M int8 (0.6 GB).
+# Parakeet v3 + Silero VAD (0.7 GB), Qwen3-ASR 0.6B for Chinese, Japanese, Korean, Hindi and other
+# languages Parakeet does not speak (0.9 GB) and Hy-MT2 1.8B for translation (1.1 GB).
+# Optional: NLLB-200 600M (better into Hindi), converted once if uv is installed.
 # SUBTEXT_ENGINE=python also sets up the older Python engine (live.py, whisper.cpp).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -20,21 +21,25 @@ fetch_tar() { # sherpa-onnx model archive -> $MODELS/<name>/
 }
 
 fetch_tar sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
-fetch_tar sherpa-onnx-whisper-tiny
-fetch_tar sherpa-onnx-whisper-turbo
+fetch_tar sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25
 [ -s "$MODELS/silero_vad.onnx" ] || curl -L --fail -o "$MODELS/silero_vad.onnx" "$REL/silero_vad.onnx"
 
-# NLLB-200 600M, converted once to CTranslate2 int8 (needs uv; pulls torch for the conversion only).
+H="$MODELS/hymt2/Hy-MT2-1.8B-Q4_K_M.gguf"
+mkdir -p "$MODELS/hymt2"
+[ -s "$H" ] || curl -L --fail --retry 3 -o "$H" \
+  https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf
+
+# Optional NLLB-200 600M, converted once to CTranslate2 int8 (pulls torch for the conversion only).
 N="$MODELS/nllb-600m-ct2"
-if [ ! -s "$N/model.bin" ]; then
-  command -v uv >/dev/null || { echo "Please install uv (https://docs.astral.sh/uv/) for the one-time NLLB conversion"; exit 1; }
+if [ ! -s "$N/model.bin" ] && command -v uv >/dev/null; then
   uv sync --group convert
   uv run ct2-transformers-converter --model facebook/nllb-200-distilled-600M --quantization int8 --output_dir "$N"
 fi
-[ -s "$N/tokenizer.json" ] || curl -L --fail -o "$N/tokenizer.json" \
-  https://huggingface.co/facebook/nllb-200-distilled-600M/resolve/main/tokenizer.json
+if [ -s "$N/model.bin" ] && [ ! -s "$N/tokenizer.json" ]; then
+  curl -L --fail -o "$N/tokenizer.json" https://huggingface.co/facebook/nllb-200-distilled-600M/resolve/main/tokenizer.json
+fi
 
-(cd "$REPO" && cargo build --release -p subtext-live -p subtext-desktop)
+(cd "$REPO" && cargo build --release -p subtext-live -p subtext-hymt -p subtext-desktop)
 
 if [ "${SUBTEXT_ENGINE:-rust}" = python ]; then
   command -v whisper-server >/dev/null || brew install whisper-cpp
