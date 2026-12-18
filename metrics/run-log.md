@@ -58,3 +58,9 @@ Latency on the 4 vCPU cloud box, same 160 s replay, spoken language pinned (p50 
 
 The translation gap is CTranslate2's backend on Intel (MKL in the Python wheel, ruy in the Rust build).
 Both use Apple Accelerate on a Mac; the Mac run decides whether `run.sh` keeps the native engine as default.
+
+Mac (M2 Air) run, 2026-12-18 07:2x UTC, before the fix below (p50 / p95 ms): Rust first words 1,169 / 2,952,
+first translation 1,479 / 3,325; Python 508 / 2,596 and 1,118 / 3,188. Translation alone: Rust 998, Python 1,089.
+Cause of the first-words gap: the draft back-off (2x the smoothed decode cost) also delayed the *first* draft of
+each caption. Fix: no back-off until a caption's first words are on screen (both engines). Cloud Rust first
+words after the fix: 580 to 627 / 1,055 to 1,070 ms (two runs).

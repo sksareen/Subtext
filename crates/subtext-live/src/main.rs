@@ -797,13 +797,27 @@ fn main() -> Result<()> {
             }
             let u = utt.as_mut().unwrap();
             e.maybe_lid(u, false, &lid_tx);
-            // Back off when decoding is slow so drafts never starve the final or translation.
-            let every = t.decode_s.max(2.0 * draft_cost);
+            // Back off when decoding is slow so drafts never starve the final or translation, but
+            // never before the first words of a caption are on screen: that wait is the latency people see.
+            let every = if u.text.is_empty() {
+                t.decode_s
+            } else {
+                t.decode_s.max(2.0 * draft_cost)
+            };
             if now_idx - u.decoded_to >= secs(every) {
                 u.decoded_to = now_idx;
                 e.use_guess(u);
                 let t0 = Instant::now();
                 let text = e.decode(u, now_idx, false);
+                if std::env::var_os("SUBTEXT_DEBUG").is_some() {
+                    log(format!(
+                        "draft #{} audio {:.2}s since start, decode {} ms, text {:?}",
+                        u.sh.id,
+                        (now_idx - u.start) as f32 / SR as f32,
+                        t0.elapsed().as_millis(),
+                        text
+                    ));
+                }
                 if !text.is_empty() && text != u.text {
                     u.text = text.clone();
                     u.sh.st.lock().unwrap().text = text.clone();

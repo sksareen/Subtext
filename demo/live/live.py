@@ -644,7 +644,8 @@ def main():
                 maybe_lid(utt, final=False)
                 # Back off when decoding is slow so drafts never starve the final or translation:
                 # spend at most about half the wall clock on drafts.
-                every = max(DECODE_MS / 1000, 2 * draft_cost[0])
+                # Never back off before the first words of a caption are on screen.
+                every = DECODE_MS / 1000 if not utt.text else max(DECODE_MS / 1000, 2 * draft_cost[0])
                 if now_idx - utt.decoded_to >= every * SR:
                     utt.decoded_to = now_idx
                     if utt.engine == "parakeet" and utt.lang is None and source() == "auto":
