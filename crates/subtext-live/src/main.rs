@@ -218,7 +218,9 @@ struct Ctx {
     mt: Translate,
     feed: Feed,
     stats: Mutex<Stats>,
+    /// The spoken language in auto mode, and a challenger with how many captions in a row named it.
     sticky: Mutex<Option<String>>,
+    challenger: Mutex<Option<(String, u32)>>,
     speaker: voice::Speaker,
 }
 
@@ -231,6 +233,33 @@ fn read_trimmed(path: &Path, default: &str) -> String {
 }
 
 impl Ctx {
+    /// Auto mode: one caption's language check (`found`) votes for the spoken language. The
+    /// language only changes after two captions in a row agree on a new one, so one misheard line
+    /// (music, a loanword, Hindi transliterated into Latin letters) can't flip a whole video.
+    /// `sure` (a long transcript in a clearly different language) switches at once.
+    fn vote(&self, found: &str, sure: bool) -> String {
+        let mut cur = self.sticky.lock().unwrap();
+        let mut ch = self.challenger.lock().unwrap();
+        match cur.as_deref() {
+            None => *cur = Some(found.to_string()),
+            Some(c) if c == found => *ch = None,
+            Some(_) => {
+                let n = match ch.as_ref() {
+                    Some((l, n)) if l == found => n + 1,
+                    _ => 1,
+                };
+                if sure || n >= 2 {
+                    log(format!("spoken language: {} -> {found}", cur.as_deref().unwrap_or("?")));
+                    *cur = Some(found.to_string());
+                    *ch = None;
+                } else {
+                    *ch = Some((found.to_string(), n));
+                }
+            }
+        }
+        cur.clone().unwrap_or_else(|| found.to_string())
+    }
+
     /// NLLB code of the target language (re-read for every caption, so menu changes apply at once).
     fn target(&self) -> String {
         self.fixed_target
@@ -313,7 +342,7 @@ impl Mt {
                             st.lang.as_deref().unwrap_or("?")
                         ));
                         st.lang = Some(l.to_string());
-                        *ctx.sticky.lock().unwrap() = Some(l.to_string());
+                        ctx.vote(l, true);
                     }
                 }
             }
@@ -387,6 +416,7 @@ fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
             (None, Some(q)) => Some(q.transcribe(&samples).1).filter(|l| !l.is_empty()),
             _ => None,
         };
+        let found_any = found.is_some();
         let lang = match found {
             Some(l) => l,
             None => {
@@ -397,7 +427,7 @@ fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
                     .unwrap_or_else(|| "en".into())
             }
         };
-        *ctx.sticky.lock().unwrap() = Some(lang.clone());
+        let lang = if found_any { ctx.vote(&lang, false) } else { lang };
         let engine = (!parakeet_speaks(&lang) && ctx.qwen.is_some()).then_some(Engine::Qwen);
         sh.set_lang(lang, engine);
     }
@@ -531,7 +561,12 @@ impl Loop<'_> {
         };
         let (text, lang) = w.transcribe(self.clip(u.start, end));
         if self.ctx.source() == "auto" && !lang.is_empty() {
-            *self.ctx.sticky.lock().unwrap() = Some(lang.clone());
+            // Drafts follow the current language; each final casts one vote.
+            let lang = if is_final {
+                self.ctx.vote(&lang, false)
+            } else {
+                self.ctx.sticky.lock().unwrap().clone().unwrap_or(lang)
+            };
             let back = (self.ctx.parakeet.is_some() && parakeet_speaks(&lang)).then_some(Engine::Parakeet);
             u.sh.set_lang(lang, back);
         }
@@ -695,6 +730,7 @@ fn main() -> Result<()> {
         feed: Feed::open(&feed_path)?,
         stats: Mutex::default(),
         sticky: Mutex::default(),
+        challenger: Mutex::default(),
         speaker: voice::Speaker::new(&models, &home, tune.mt_threads, args.speak),
         tune,
     });

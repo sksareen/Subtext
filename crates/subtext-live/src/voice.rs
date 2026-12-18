@@ -382,12 +382,23 @@ fn speak_loop(voice: Voice, rx: Receiver<(String, String)>, busy: Arc<AtomicU64>
             None
         }
     };
-    while let Ok((text, nllb)) = rx.recv() {
-        // Seconds of speech still queued: read faster when behind, up to 1.4x.
+    while let Ok(first) = rx.recv() {
+        // Read the newest line, not a backlog: a sentence spoken many seconds late is noise.
+        let mut line = first;
+        let mut skipped = 0;
+        while let Ok(newer) = rx.try_recv() {
+            line = newer;
+            skipped += 1;
+        }
+        if skipped > 0 {
+            log(format!("voice skipped {skipped} older line(s) to keep up"));
+        }
+        let (text, nllb) = line;
+        // One steady pace, a little faster only when the voice is clearly behind.
         let behind = busy.load(Ordering::Relaxed).saturating_sub(now_ms()) as f32 / 1000.0;
-        let speed = (1.0 + behind / 10.0).clamp(1.0, 1.4);
+        let speed = if behind > 2.0 { 1.2 } else { 1.0 };
         let t = Instant::now();
-        let speech = match voice.say(&text, &nllb, speed) {
+        let speech = match voice.say(&text, &nllb, speed).map(trim) {
             Ok(s) => s,
             Err(e) => {
                 log(format!("voice failed: {e}"));
@@ -478,12 +489,14 @@ mod play {
 
         pub fn push(&self, speech: &Speech) {
             let out = super::resample(&speech.samples, speech.sample_rate, self.rate);
-            let mut q = self.queue.lock().unwrap();
+            let mut frames = Vec::with_capacity(out.len() * self.channels);
             for s in out {
                 for _ in 0..self.channels {
-                    q.push_back(s);
+                    frames.push(s);
                 }
             }
+            // Hold the lock only for the copy, so the audio callback never waits on it.
+            self.queue.lock().unwrap().extend(frames);
         }
     }
 }
@@ -504,6 +517,28 @@ mod play {
 
         pub fn push(&self, _speech: &Speech) {}
     }
+}
+
+/// Drops the silence voices put before and after a line (it only adds delay) and fades the
+/// edges over 5 ms so lines don't click.
+fn trim(mut s: Speech) -> Speech {
+    let loud = |x: &f32| x.abs() > 0.01;
+    let pad = s.sample_rate as usize / 50; // keep 20 ms
+    let a = s.samples.iter().position(loud).unwrap_or(0).saturating_sub(pad);
+    let b = s
+        .samples
+        .iter()
+        .rposition(loud)
+        .map_or(s.samples.len(), |i| (i + pad).min(s.samples.len()));
+    s.samples = s.samples[a..b.max(a)].to_vec();
+    let fade = (s.sample_rate as usize / 200).min(s.samples.len() / 2);
+    let n = s.samples.len();
+    for i in 0..fade {
+        let g = i as f32 / fade as f32;
+        s.samples[i] *= g;
+        s.samples[n - 1 - i] *= g;
+    }
+    s
 }
 
 /// Linear-interpolation resampler; plenty for speech going to a speaker.
@@ -565,6 +600,19 @@ mod tests {
         assert!(can_speak("zho_Hans"));
         assert_eq!(can_speak("kor_Hang"), cfg!(target_os = "macos"));
         assert_eq!(kokoro_voice("zho_Hans"), Some(("zh", 47)));
+    }
+
+    #[test]
+    fn trims_silence() {
+        let mut x = vec![0.0f32; 1000];
+        x.extend(vec![0.5f32; 1000]);
+        x.extend(vec![0.0f32; 1000]);
+        let t = trim(Speech {
+            samples: x,
+            sample_rate: 1000,
+        });
+        assert_eq!(t.samples.len(), 1039);
+        assert_eq!(t.samples[0], 0.0);
     }
 
     #[test]

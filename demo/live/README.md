@@ -94,6 +94,6 @@ both use Apple Accelerate. On an M2 MacBook Pro, before the first-words fix: tra
 - In auto-detect mode the first utterance after a language switch waits for the language check before it is translated; pin the language under Spoken language to skip that.
 - Qwen3-ASR re-decodes the whole utterance for each draft (no word timestamps), so Chinese, Japanese and Korean drafts are slower than European ones.
 - Without Whisper's language head, a transcript's language comes from its script or, for Latin and Cyrillic, a text classifier (whatlang). Very short lines can be mislabeled ("Esta prenda es amplia" came back as Portuguese once).
-- Spoken output reads finals only, so it trails the captions by a sentence. It speeds up (to 1.4x) when it falls behind.
+- Spoken output reads finals only, so it trails the captions by a sentence. When lines arrive faster than it can read them, it skips to the newest one (and reads at 1.2x while behind).
 - Song lyrics are weak; spoken dialogue is good.
 - macOS only; the Windows capture path exists but this demo is untested there.
