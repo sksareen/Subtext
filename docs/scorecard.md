@@ -57,7 +57,7 @@ choice, WhisperLive and Buzz focus on microphone and file input. None of them pu
   experimental: "Voice like the speaker" clones each caption's own audio with Kyutai's Pocket TTS (100M, a
   one-time 190 MB download). Measured with a WeSpeaker ResNet34 speaker model (cosine similarity to the person
   speaking, 8 s references, 1.0 = identical): an English speaker 0.55 vs 0.39 for a fixed voice; nine Hindi,
-  Swahili and French speakers 0.14 on average vs 0.01 for a fixed voice, closer in 8 of 9. Two clips of the
+  Swahili and French speakers 0.12 on average vs 0.01 for a fixed voice, closer in 8 of 9. Two clips of the
   same person usually score above 0.6, so across languages the clone is only a hint of the speaker. On a 4-core
   cloud CPU it synthesizes at 0.6 to 1.1x real time; not yet measured on a Mac. Other target languages use the
   macOS voices.
