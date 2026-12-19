@@ -43,6 +43,7 @@ fn main() {
             let models_dir = paths.models.clone();
             let _ = std::fs::create_dir_all(&paths.home);
             let speak_file = paths.home.join("speak");
+            let voice_file = paths.home.join("voice");
             for (key, file) in [
                 ("SUBTEXT_FEED", "feed.jsonl"),
                 ("SUBTEXT_LANG_FILE", "target_lang"),
@@ -101,6 +102,18 @@ fn main() {
                 .map(|s| s.trim() == "on")
                 .unwrap_or(false);
             let speak = CheckMenuItem::with_id(app, "speak", "Speak translations", true, speaking, None::<&str>)?;
+            // English spoken in a voice cloned from whoever is talking (Pocket TTS, downloaded on first use).
+            let cloning = std::fs::read_to_string(&voice_file)
+                .map(|s| s.trim() == "clone")
+                .unwrap_or(false);
+            let clone = CheckMenuItem::with_id(
+                app,
+                "clone",
+                "Voice like the speaker (English, 190 MB download)",
+                true,
+                cloning,
+                None::<&str>,
+            )?;
             let sizes = [("s", "Small"), ("m", "Medium"), ("l", "Large")].map(|(id, label)| {
                 CheckMenuItem::with_id(app, format!("size-{id}"), label, true, id == "m", None::<&str>)
             });
@@ -419,6 +432,7 @@ fn main() {
                     &their_menu,
                     &original,
                     &speak,
+                    &clone,
                     &size_menu,
                     &quit,
                 ],
@@ -426,7 +440,7 @@ fn main() {
             let langs_c = langs.clone();
 
             let (original_c, sizes_c, ctl_c, engine_c) = (original.clone(), sizes.clone(), ctl.clone(), engine.clone());
-            let speak_c = speak.clone();
+            let (speak_c, clone_c) = (speak.clone(), clone.clone());
             let (conv_c, mic_c, theirs_c) = (conv.clone(), mic.clone(), theirs.clone());
             let mut tray =
                 TrayIconBuilder::new()
@@ -466,6 +480,18 @@ fn main() {
                         "speak" => {
                             let on = speak_c.is_checked().unwrap_or(false);
                             let _ = std::fs::write(&speak_file, if on { "on" } else { "off" });
+                        }
+                        "clone" => {
+                            let on = clone_c.is_checked().unwrap_or(false);
+                            let _ = std::fs::write(&voice_file, if on { "clone" } else { "system" });
+                            if on && !models::pocket_model().is_present(&models_dir) {
+                                // First use: fetch Pocket TTS, then restart the engine so the voice loads it.
+                                let _ = std::fs::write(models_dir.join(models::WANT_POCKET), "");
+                                if engine_c.is_active() {
+                                    engine_c.stop();
+                                    engine_c.start();
+                                }
+                            }
                         }
                         "original" => {
                             let on = original_c.is_checked().unwrap_or(false);

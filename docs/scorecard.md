@@ -22,7 +22,7 @@ on platforms (Mac only).
 | Translation quality, published | ✅ chrF 59.2 on 360 FLEURS pairs | charts only | not published | not published | not published | not published |
 | Translates into | ✅ **202 languages**: 32 built in, 170 more after a one-time 620 MB download | 70+ | 49 (10 offline) | 11 | ➖ English (Chinese on Snapdragon) | 100+ |
 | Hears | ✅ **1,600+**: about 40 auto-detected, 1,600+ when you pick "Other language" (one-time 360 MB download) | 70+ | 49 | 11 | 44 | Live Caption languages |
-| Spoken translation | ➖ yes, macOS voices | ✅ yes, in the speaker's own voice | ➖ yes on calls | ➖ yes, via AirPods | ❌ | ❌ |
+| Spoken translation | ➖ yes; English can sound like the speaker (experimental), other languages macOS voices | ✅ yes, in the speaker's own voice | ➖ yes on calls | ➖ yes, via AirPods | ❌ | ❌ |
 | Two-way conversation | ✅ conversation mode (your mic, spoken for them) | ➖ one direction per session | ✅ | ✅ | ❌ | ❌ |
 | Price and limits | ✅ free, no caps | Meet: paid plans, 90 min a meeting on Pro; API sessions end at 60 min | free on Pixel 9+ | free on iPhone 15 Pro+ and recent AirPods | free on Copilot+ PCs | free |
 | Open source | ✅ MIT or Apache-2.0 | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -53,8 +53,14 @@ choice, WhisperLive and Buzz focus on microphone and file input. None of them pu
   4-core cloud CPU, first words came 513 ms p50 after speech started, final 950 ms after it ended. Its
   transcripts have no punctuation or capitals, it does not detect the language, and it translates into Hy-MT2's
   32 languages (into the other 170 it shows the original).
-- **Voice.** Gemini speaks in a voice that sounds like the speaker. We use the macOS voices. An on-device
-  voice-cloning model is on the roadmap.
+- **Voice.** Gemini speaks in a voice that sounds like the speaker. Ours does that for English, opt-in and
+  experimental: "Voice like the speaker" clones each caption's own audio with Kyutai's Pocket TTS (100M, a
+  one-time 190 MB download). Measured with a WeSpeaker ResNet34 speaker model (cosine similarity to the person
+  speaking, 8 s references, 1.0 = identical): an English speaker 0.55 vs 0.39 for a fixed voice; nine Hindi,
+  Swahili and French speakers 0.14 on average vs 0.01 for a fixed voice, closer in 8 of 9. Two clips of the
+  same person usually score above 0.6, so across languages the clone is only a hint of the speaker. On a 4-core
+  cloud CPU it synthesizes at 0.6 to 1.1x real time; not yet measured on a Mac. Other target languages use the
+  macOS voices.
 - **Platforms.** Windows capture (WASAPI loopback) exists in the code but is untested; Linux is not started.
 
 ## Sources

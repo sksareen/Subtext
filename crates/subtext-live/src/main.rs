@@ -392,7 +392,8 @@ impl Mt {
                 // Speak only real translations: audio already in the target language (including our
                 // own voice, if capture ever hears it) is never read out again.
                 if let Some(o) = out.as_ref().filter(|o| !original.is_empty() && **o != text) {
-                    ctx.speaker.offer(o, &tgt, |m: String| log(m));
+                    let audio = std::mem::take(&mut sh.st.lock().unwrap().final_audio);
+                    ctx.speaker.offer(o, &tgt, &audio, |m: String| log(m));
                 }
             }
         }

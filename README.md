@@ -27,7 +27,7 @@ It works with Zoom, YouTube, Twitch, games, or a show in a browser. It taps syst
 | First words on screen | **524 ms** p50 (measured) | "under 2 s" | not published | not published | not published |
 | Translates into | **202 languages** | 70+ | 11 | English | 100+ |
 | Hears | **1,600+ languages** (about 40 auto-detected) | 70+ | 11 | 44 | Live Caption languages |
-| Spoken translation | Yes, macOS voices | Yes, in the speaker's voice | Yes, AirPods | No | No |
+| Spoken translation | Yes; English can sound like the speaker (experimental) | Yes, in the speaker's voice | Yes, AirPods | No | No |
 | Two-way conversation | Yes | One direction per session | Yes | No | No |
 | Price | **Free, no caps** | Paid plans for Meet | Apple devices | Copilot+ PCs | Free |
 | Open source | **Yes** | No | No | No | No |
@@ -65,7 +65,7 @@ system audio --> Silero VAD --> Parakeet TDT 0.6B v3 --+--> Hy-MT2 1.8B --> capt
 - Translation runs in a small helper, `crates/subtext-hymt`. llama.cpp and ONNX Runtime crash when linked into one binary, so they live in separate processes.
 - While someone speaks, Subtext decodes every 0.4 s and shows a draft. Words that two decodes in a row agree on are locked (LocalAgreement-2). At the first 0.35 s pause, the caption is committed.
 - Speech models run on sherpa-onnx. Parakeet covers 25 European languages. Everything else goes to Qwen3-ASR.
-- Spoken output uses the macOS system voices (every target language, nothing to download), or Kokoro 82M, an open model, for English and Chinese with `SUBTEXT_VOICE=kokoro`. The system tap leaves Subtext's own process out, so the voice is never captioned again.
+- Spoken output uses the macOS system voices (every target language, nothing to download), or Kokoro 82M, an open model, for English and Chinese with `SUBTEXT_VOICE=kokoro`. **Voice like the speaker** (menu bar, English only, experimental) reads English in a voice cloned from the person talking, with Kyutai's Pocket TTS (100M, a one-time 190 MB download; weights CC-BY-4.0). The system tap leaves Subtext's own process out, so the voice is never captioned again.
 - Hy-MT2 beat NLLB-200 overall in our translation bake-off (chrF 59.19 vs 58.28, 360 FLEURS sentence pairs). NLLB is better into Hindi, so it stays as an option there.
 
 More detail: [demo/live/README.md](demo/live/README.md), [docs/speech-bakeoff.md](docs/speech-bakeoff.md), [docs/translate-bakeoff.md](docs/translate-bakeoff.md).

@@ -95,6 +95,19 @@ pub fn omni_model() -> Model {
     }
 }
 
+/// Marker in the models dir: the user turned on "Voice like the speaker".
+pub const WANT_POCKET: &str = ".want-pocket";
+
+/// Kyutai's Pocket TTS (100M, int8, about 190 MB): English in a voice cloned from the speaker.
+pub fn pocket_model() -> Model {
+    let name = "sherpa-onnx-pocket-tts-int8-2026-01-26";
+    Model {
+        kind: Kind::Archive,
+        rel: name,
+        url: format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{name}.tar.bz2"),
+    }
+}
+
 pub fn missing(dir: &Path) -> Vec<Model> {
     let mut all = catalog();
     if dir.join(WANT_NLLB).exists() {
@@ -102,6 +115,9 @@ pub fn missing(dir: &Path) -> Vec<Model> {
     }
     if dir.join(WANT_OMNI).exists() {
         all.push(omni_model());
+    }
+    if dir.join(WANT_POCKET).exists() {
+        all.push(pocket_model());
     }
     all.into_iter().filter(|m| !m.is_present(dir)).collect()
 }
