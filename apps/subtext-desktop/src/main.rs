@@ -107,21 +107,40 @@ fn main() {
             let size_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
                 sizes.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
             let size_menu = Submenu::with_items(app, "Caption size", true, &size_refs)?;
-            // Live-demo hack: target language picker, written to SUBTEXT_LANG_FILE for the pipeline.
-            const LANGS: [(&str, &str); 13] = [
+            // Target language picker: Hy-MT2's 32 languages, the 13 most asked-for first, written to SUBTEXT_LANG_FILE for the pipeline.
+            const LANGS: [(&str, &str); 32] = [
                 ("eng_Latn", "English"),
                 ("spa_Latn", "Spanish"),
-                ("hin_Deva", "Hindi"),
                 ("fra_Latn", "French"),
                 ("deu_Latn", "German"),
-                ("ita_Latn", "Italian"),
                 ("por_Latn", "Portuguese"),
+                ("ita_Latn", "Italian"),
+                ("hin_Deva", "Hindi"),
+                ("zho_Hans", "Chinese"),
                 ("jpn_Jpan", "Japanese"),
                 ("kor_Hang", "Korean"),
-                ("zho_Hans", "Chinese"),
                 ("arb_Arab", "Arabic"),
                 ("rus_Cyrl", "Russian"),
                 ("tur_Latn", "Turkish"),
+                ("ben_Beng", "Bengali"),
+                ("khm_Khmr", "Khmer"),
+                ("mya_Mymr", "Burmese"),
+                ("ces_Latn", "Czech"),
+                ("nld_Latn", "Dutch"),
+                ("tgl_Latn", "Filipino"),
+                ("guj_Gujr", "Gujarati"),
+                ("heb_Hebr", "Hebrew"),
+                ("ind_Latn", "Indonesian"),
+                ("zsm_Latn", "Malay"),
+                ("mar_Deva", "Marathi"),
+                ("pes_Arab", "Persian"),
+                ("pol_Latn", "Polish"),
+                ("tam_Taml", "Tamil"),
+                ("tel_Telu", "Telugu"),
+                ("tha_Thai", "Thai"),
+                ("ukr_Cyrl", "Ukrainian"),
+                ("urd_Arab", "Urdu"),
+                ("vie_Latn", "Vietnamese"),
             ];
             let lang_file = std::env::var("SUBTEXT_LANG_FILE").ok();
             let current = lang_file
