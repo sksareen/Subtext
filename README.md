@@ -26,12 +26,12 @@ Other tools do this well in their own lanes. This is where they differ.
 | Runs | On-device | Cloud | On-device | On-device |
 | Where | Any app on a Mac | Phone app, Google Meet, glasses | Phone calls on Pixel 10+ | FaceTime, Phone, Messages, AirPods |
 | Languages | See below | 70+ | Not compared here | Mac FaceTime: 5 |
-| Output | Captions | Spoken | Spoken | Spoken |
+| Output | Captions, optionally spoken | Spoken | Spoken | Spoken |
 | Two-way conversation | No | Yes | Yes | Yes |
 | Cost | Free | Meet needs Google AI Pro or Ultra | Pixel 10+ | Apple devices |
 | Open source | Yes | No | No | No |
 
-The others win on spoken output, two-way conversation and language count. Subtext is the only one here that captions any app on a desktop, offline, with no time caps. Comparison source: our own research doc from December 2026. Check vendor pages for current details.
+The others win on two-way conversation and language count, and their voices are more polished. Subtext is the only one here that captions any app on a desktop, offline, with no time caps. Comparison source: our own research doc from December 2026. Check vendor pages for current details.
 
 ## Install
 
@@ -42,6 +42,7 @@ From source, you need macOS 14.4 or later, Apple Silicon, and Rust:
 ```sh
 demo/live/setup.sh   # once: downloads models (about 2 GB) and builds release binaries
 demo/live/run.sh     # run from Terminal.app; Ctrl+C stops it
+demo/live/run.sh --speak   # same, and read each translation aloud
 ```
 
 The first run asks for Screen & System Audio Recording permission for Terminal. If audio stays silent, turn Terminal on under System Settings > Privacy & Security > Screen & System Audio Recording, then restart Terminal.
@@ -73,11 +74,11 @@ Measured on an M2 MacBook Pro, replaying a 160 s English clip into Spanish. Mill
 
 | | p50 | p95 |
 | --- | ---: | ---: |
-| First words on screen | 590 | 2,970 |
-| First translation on screen | 1,167 | 3,219 |
-| Final, after speech ends | 1,521 | 2,917 |
+| First words on screen | 524 | 1,132 |
+| First translation on screen | 688 | 1,914 |
+| Final, after speech ends | 1,265 | 2,073 |
 
-These numbers were measured with the previous translation model (NLLB), before the switch to Hy-MT2. They will be re-measured. The final figure includes the 0.35 s pause that ends a caption.
+Parakeet for speech, Hy-MT2 on Metal for translation. Turning on the voice adds almost nothing (first words 550 ms p50); the voice itself is ready about 840 ms after a line is translated. The final figure includes the 0.35 s pause that ends a caption. Hindi, Chinese, Japanese and Korean go through Qwen3-ASR and are slower: expect a few seconds to first words.
 
 Measure it yourself:
 
@@ -94,8 +95,9 @@ target/release/subtext-live --replay talk.wav --source en --report latency.json
 Known limits:
 
 - Chinese, Japanese and Korean drafts are slower than European ones. Qwen3-ASR re-decodes the whole utterance for each draft.
-- Turkish, Vietnamese, Indonesian and other Latin-script languages that Parakeet does not cover are routed to Qwen3-ASR only when you pin them.
-- After a language switch in auto-detect mode, the first utterance waits for the language check. Pin the language to skip it.
+- In auto-detect mode the spoken language changes only after two lines in a row agree, so one misheard line can't flip a whole video. The first line after a real switch may still be labeled with the old language. Pin the language under Spoken language to skip detection entirely.
+- Qwen3-ASR sometimes writes Hindi words in Latin letters (Hinglish); those lines translate less well.
+- Spoken output uses the voices installed in macOS. Arabic needs one added under System Settings > Accessibility > Spoken Content.
 - Song lyrics are weak. Spoken dialogue is good.
 
 ## Privacy
