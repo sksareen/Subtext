@@ -33,7 +33,7 @@ use anyhow::{bail, Result};
 
 use audio::{Audio, Input};
 use langs::{nllb_code, parakeet_speaks};
-use models::{LangId, Parakeet, Qwen3Asr, TimedWord, Translate};
+use models::{LangId, Omni, Parakeet, Qwen3Asr, TimedWord, Translate};
 use text::{clean, norm};
 
 pub const SR: usize = 16_000;
@@ -91,6 +91,8 @@ fn secs(s: f32) -> i64 {
 enum Engine {
     Parakeet,
     Qwen,
+    /// Omnilingual ASR: 1,600+ languages, used when the spoken language is set to "omni".
+    Omni,
 }
 
 /// The part of an utterance the translation and language-ID threads also touch.
@@ -227,6 +229,7 @@ struct Ctx {
     fixed_source: Option<String>,
     parakeet: Option<Parakeet>,
     qwen: Option<Qwen3Asr>,
+    omni: Option<Omni>,
     lid: Option<LangId>,
     mt: Translate,
     feed: Feed,
@@ -472,6 +475,7 @@ impl Loop<'_> {
         let ctx = self.ctx;
         let src = ctx.source();
         let fixed = src != "auto";
+        let omni = src == "omni";
         let lang = if fixed {
             Some(src)
         } else {
@@ -479,6 +483,7 @@ impl Loop<'_> {
         };
         let parakeet_ok = lang.as_deref().map_or(true, parakeet_speaks);
         let engine = match (&ctx.parakeet, &ctx.qwen) {
+            _ if omni && ctx.omni.is_some() => Engine::Omni,
             (Some(_), _) if parakeet_ok => Engine::Parakeet,
             (_, Some(_)) => Engine::Qwen,
             _ => Engine::Parakeet,
@@ -569,6 +574,14 @@ impl Loop<'_> {
     fn decode(&self, u: &mut Utt, end: i64, is_final: bool) -> String {
         if u.sh.engine() == Engine::Parakeet && self.ctx.parakeet.is_some() {
             return self.decode_parakeet(u, end, is_final);
+        }
+        if u.sh.engine() == Engine::Omni {
+            return self
+                .ctx
+                .omni
+                .as_ref()
+                .map(|o| o.transcribe(self.clip(u.start, end)))
+                .unwrap_or_default();
         }
         let Some(w) = &self.ctx.qwen else {
             return String::new();
@@ -734,6 +747,12 @@ fn main() -> Result<()> {
             ))
         })
         .ok();
+    // Optional: Omnilingual ASR for the languages nothing else hears (Spoken language: Other).
+    let omni = models
+        .join(models::OMNI_DIR)
+        .exists()
+        .then(|| Omni::load(&models, tune.threads))
+        .and_then(|r| r.map_err(|e| log(format!("Omnilingual ASR unavailable ({e})"))).ok());
     if parakeet.is_none() && qwen.is_none() {
         bail!("no speech model found in {} (run demo/live/setup.sh)", models.display());
     }
@@ -752,6 +771,7 @@ fn main() -> Result<()> {
         fixed_source: args.source,
         parakeet,
         qwen,
+        omni,
         lid,
         mt,
         feed: Feed::open(&feed_path, args.tag.clone())?,

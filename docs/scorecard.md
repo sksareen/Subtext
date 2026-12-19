@@ -6,8 +6,8 @@ publish; "not published" means we could not find a figure, not that it is bad.
 ## The short version
 
 Subtext is the only tool here that translates **any audio on a desktop**, **fully on-device**, **free with
-no time caps**, **open source**, with **published latency and accuracy**. It is best or tied for best in 9 of 12 rows. It is behind on how many languages it can hear, on voices that sound
-like the original speaker, and on platforms (Mac only).
+no time caps**, **open source**, with **published latency and accuracy**. It is best or tied for best in 10 of 12 rows. It is behind on voices that sound like the original speaker and
+on platforms (Mac only).
 
 ## Scorecard
 
@@ -21,7 +21,7 @@ like the original speaker, and on platforms (Mac only).
 | Speech accuracy, published | ✅ 3.8% WER clean, 26.3% on 18 accents (EdAcc) | charts only, no numbers | not published | not published | not published | not published |
 | Translation quality, published | ✅ chrF 59.2 on 360 FLEURS pairs | charts only | not published | not published | not published | not published |
 | Translates into | ✅ **202 languages**: 32 built in, 170 more after a one-time 620 MB download | 70+ | 49 (10 offline) | 11 | ➖ English (Chinese on Snapdragon) | 100+ |
-| Hears | about 40 languages, auto-detected | ✅ 70+ | 49 | 11 | 44 | Live Caption languages |
+| Hears | ✅ **1,600+**: about 40 auto-detected, 1,600+ when you pick "Other language" (one-time 360 MB download) | 70+ | 49 | 11 | 44 | Live Caption languages |
 | Spoken translation | ➖ yes, macOS voices | ✅ yes, in the speaker's own voice | ➖ yes on calls | ➖ yes, via AirPods | ❌ | ❌ |
 | Two-way conversation | ✅ conversation mode (your mic, spoken for them) | ➖ one direction per session | ✅ | ✅ | ❌ | ❌ |
 | Price and limits | ✅ free, no caps | Meet: paid plans, 90 min a meeting on Pro; API sessions end at 60 min | free on Pixel 9+ | free on iPhone 15 Pro+ and recent AirPods | free on Copilot+ PCs | free |
@@ -47,9 +47,12 @@ choice, WhisperLive and Buzz focus on microphone and file input. None of them pu
 
 ## Where we are behind, and the plan
 
-- **Languages heard.** Gemini lists 70+. We hear about 40 (Parakeet's 25 European languages plus Qwen3-ASR's
-  Asian and Middle Eastern ones). Translating *into* 202 languages works already, via Hy-MT2 for 32 of them
-  and NLLB-200 for the rest.
+- **Languages heard (closed, with caveats).** Auto-detect covers about 40 (Parakeet's 25 European languages
+  plus Qwen3-ASR's Asian and Middle Eastern ones). Picking "Other language" switches to Meta's Omnilingual ASR
+  (300M, CTC, int8), which hears 1,600+ languages. On four FLEURS Swahili sentences, replayed in real time on a
+  4-core cloud CPU, first words came 513 ms p50 after speech started, final 950 ms after it ended. Its
+  transcripts have no punctuation or capitals, it does not detect the language, and it translates into Hy-MT2's
+  32 languages (into the other 170 it shows the original).
 - **Voice.** Gemini speaks in a voice that sounds like the speaker. We use the macOS voices. An on-device
   voice-cloning model is on the roadmap.
 - **Platforms.** Windows capture (WASAPI loopback) exists in the code but is untested; Linux is not started.

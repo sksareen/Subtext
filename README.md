@@ -26,6 +26,7 @@ It works with Zoom, YouTube, Twitch, games, or a show in a browser. It taps syst
 | On-device, offline | **Yes** | No, cloud | Yes | Yes | No |
 | First words on screen | **524 ms** p50 (measured) | "under 2 s" | not published | not published | not published |
 | Translates into | **202 languages** | 70+ | 11 | English | 100+ |
+| Hears | **1,600+ languages** (about 40 auto-detected) | 70+ | 11 | 44 | Live Caption languages |
 | Spoken translation | Yes, macOS voices | Yes, in the speaker's voice | Yes, AirPods | No | No |
 | Two-way conversation | Yes | One direction per session | Yes | No | No |
 | Price | **Free, no caps** | Paid plans for Meet | Apple devices | Copilot+ PCs | Free |
@@ -90,7 +91,7 @@ target/release/subtext-live --replay talk.wav --source en --report latency.json
 ## Languages
 
 - Translate to: 202 languages. 32 are built in through Hy-MT2 (English, Spanish, French, German, Portuguese, Italian, Hindi, Chinese, Japanese, Korean, Arabic, Russian, Turkish, Vietnamese, Thai, Indonesian and more). Picking any of the other 170 downloads NLLB-200 once (about 620 MB).
-- Speech in: Auto-detect covers about 40 languages. Parakeet handles 25 European languages. Qwen3-ASR handles Chinese, Japanese, Korean, Hindi and others.
+- Speech in: Auto-detect covers about 40 languages. Parakeet handles 25 European languages. Qwen3-ASR handles Chinese, Japanese, Korean, Hindi and others. For anything else, pick Spoken language › Other language: Meta's Omnilingual ASR (a one-time 360 MB download) hears 1,600+ languages, without punctuation, and translates into the 32 built-in targets.
 - If the speech is already in the target language, it is shown as is.
 
 Known limits:

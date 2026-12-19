@@ -82,10 +82,26 @@ pub fn nllb_present(dir: &Path) -> bool {
     nllb_pack().iter().all(|m| m.is_present(dir))
 }
 
+/// Marker in the models dir: the user picked "Other language" as the spoken language.
+pub const WANT_OMNI: &str = ".want-omni";
+
+/// Meta's Omnilingual ASR (300M CTC, int8, about 360 MB): hears 1,600+ languages.
+pub fn omni_model() -> Model {
+    let name = "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12";
+    Model {
+        kind: Kind::Archive,
+        rel: name,
+        url: format!("{ASR_REL}/{name}.tar.bz2"),
+    }
+}
+
 pub fn missing(dir: &Path) -> Vec<Model> {
     let mut all = catalog();
     if dir.join(WANT_NLLB).exists() {
         all.extend(nllb_pack());
+    }
+    if dir.join(WANT_OMNI).exists() {
+        all.push(omni_model());
     }
     all.into_iter().filter(|m| !m.is_present(dir)).collect()
 }

@@ -100,6 +100,37 @@ impl Parakeet {
 
 /// Qwen3-ASR 0.6B for the languages Parakeet does not speak (Chinese, Japanese, Korean, Hindi,
 /// Arabic, ...). It detects the language itself and reports it.
+/// Meta's Omnilingual ASR (CTC, 300M, int8): 1,600+ languages, no language code needed. Used when
+/// the spoken language is set to "other": languages neither Parakeet nor Qwen3-ASR covers.
+pub struct Omni(OfflineRecognizer);
+
+pub const OMNI_DIR: &str = "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12";
+
+impl Omni {
+    pub fn load(models: &Path, threads: usize) -> Result<Self> {
+        let dir = models.join(OMNI_DIR);
+        let mut config = OfflineRecognizerConfig::default();
+        let m = &mut config.model_config;
+        m.omnilingual.model = path_str(&dir.join("model.int8.onnx"))?;
+        m.tokens = path_str(&dir.join("tokens.txt"))?;
+        m.num_threads = threads as i32;
+        m.provider = Some("cpu".into());
+        OfflineRecognizer::create(&config)
+            .map(Self)
+            .ok_or_else(|| anyhow!("could not load Omnilingual ASR from {}", dir.display()))
+    }
+
+    pub fn transcribe(&self, samples: &[f32]) -> String {
+        if samples.len() < SR / 10 {
+            return String::new();
+        }
+        let s = self.0.create_stream();
+        s.accept_waveform(SR as i32, samples);
+        self.0.decode(&s);
+        s.get_result().map(|r| clean(&r.text)).unwrap_or_default()
+    }
+}
+
 pub struct Qwen3Asr(OfflineRecognizer);
 
 pub const QWEN3_DIR: &str = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25";

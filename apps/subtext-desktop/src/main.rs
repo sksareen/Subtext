@@ -368,7 +368,7 @@ fn main() {
             let their_menu = Submenu::with_items(app, "Their language", true, &their_refs)?;
 
             // Spoken language: whisper codes, "auto" detects it per caption.
-            const SOURCES: [(&str, &str); 14] = [
+            const SOURCES: [(&str, &str); 15] = [
                 ("auto", "Auto-detect"),
                 ("en", "English"),
                 ("es", "Spanish"),
@@ -383,6 +383,7 @@ fn main() {
                 ("ar", "Arabic"),
                 ("ru", "Russian"),
                 ("tr", "Turkish"),
+                ("omni", "Other language (1,600+, 360 MB download)"),
             ];
             let src_file = std::env::var("SUBTEXT_SRC_FILE").ok();
             let current_src = src_file
@@ -492,6 +493,14 @@ fn main() {
                             }
                             if let Some(p) = &src_file {
                                 let _ = std::fs::write(p, &id[4..]);
+                            }
+                            if id == "src-omni" && !models::omni_model().is_present(&models_dir) {
+                                // First pick of "Other language": fetch Omnilingual ASR, then restart with it.
+                                let _ = std::fs::write(models_dir.join(models::WANT_OMNI), "");
+                                if engine_c.is_active() {
+                                    engine_c.stop();
+                                    engine_c.start();
+                                }
                             }
                         }
                         id if id.starts_with("size-") => {

@@ -29,7 +29,7 @@ The first run asks for **Screen & System Audio Recording** permission for Termin
 Pick languages from the **Subtext** menu bar icon:
 
 - **Translate to**: English, Spanish (default), Hindi, French, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic, Russian, Turkish.
-- **Spoken language**: Auto-detect (default) or a fixed language. Auto-detect lets you caption any of about 40 languages into any target, e.g. a Spanish show into English. When the speech is already in the target language it is shown as is.
+- **Spoken language**: Auto-detect (default) or a fixed language. Auto-detect lets you caption any of about 40 languages into any target, e.g. a Spanish show into English. "Other language" hears 1,600+ more (Omnilingual ASR, downloaded on first pick). When the speech is already in the target language it is shown as is.
 
 - **Speak translations**: reads each final translation aloud. macOS voices by default; `SUBTEXT_VOICE=kokoro` uses Kokoro 82M (English and Chinese; `setup.sh` downloads it when set). `./run.sh --speak`, or `echo on > ~/.subtext/speak`, does the same without the menu.
 

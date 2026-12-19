@@ -39,6 +39,11 @@ if [ "$(uname)" != Darwin ] || [ "${SUBTEXT_VOICE:-}" = kokoro ]; then
   fi
 fi
 
+# Optional Omnilingual ASR (1,600+ spoken languages, ~360 MB): SUBTEXT_OMNI=1 demo/live/setup.sh
+if [ "${SUBTEXT_OMNI:-}" = 1 ]; then
+  fetch_tar sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12
+fi
+
 # Optional NLLB-200 600M, converted once to CTranslate2 int8 (pulls torch for the conversion only).
 N="$MODELS/nllb-600m-ct2"
 if [ ! -s "$N/model.bin" ] && command -v uv >/dev/null; then
