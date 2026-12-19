@@ -325,7 +325,11 @@ impl HyMt {
 
     fn spawn(gguf: &Path, threads: usize) -> Result<HyProc> {
         use std::process::{Command, Stdio};
-        let exe = std::env::current_exe()?.with_file_name("subtext-hymt");
+        let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+            "subtext-hymt.exe"
+        } else {
+            "subtext-hymt"
+        });
         let mut child = Command::new(&exe)
             .arg(gguf)
             .arg(threads.to_string())

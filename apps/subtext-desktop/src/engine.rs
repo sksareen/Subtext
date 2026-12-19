@@ -52,7 +52,14 @@ pub fn find_engine() -> Option<PathBuf> {
 fn sibling_ok(engine: &Path) -> bool {
     engine
         .parent()
-        .map(|d| d.join("subtext-hymt").is_file())
+        .map(|d| {
+            d.join(if cfg!(windows) {
+                "subtext-hymt.exe"
+            } else {
+                "subtext-hymt"
+            })
+            .is_file()
+        })
         .unwrap_or(false)
 }
 
