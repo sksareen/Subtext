@@ -54,8 +54,40 @@ impl Model {
     }
 }
 
+const NLLB_REPO: &str = "https://huggingface.co/JustFrederik/nllb-200-distilled-600M-ct2-int8/resolve/main";
+const NLLB_TOKENIZER: &str = "https://huggingface.co/facebook/nllb-200-distilled-600M/resolve/main/tokenizer.json";
+
+/// Marker in the models dir: the user picked a language only NLLB-200 translates into.
+pub const WANT_NLLB: &str = ".want-nllb";
+
+/// NLLB-200 600M (int8, about 620 MB): the optional pack for target languages Hy-MT2 lacks.
+pub fn nllb_pack() -> Vec<Model> {
+    let file = |name: &'static str, url: String| Model {
+        kind: Kind::File,
+        rel: name,
+        url,
+    };
+    vec![
+        file("nllb-600m-ct2/config.json", format!("{NLLB_REPO}/config.json")),
+        file(
+            "nllb-600m-ct2/shared_vocabulary.txt",
+            format!("{NLLB_REPO}/shared_vocabulary.txt"),
+        ),
+        file("nllb-600m-ct2/tokenizer.json", NLLB_TOKENIZER.to_string()),
+        file("nllb-600m-ct2/model.bin", format!("{NLLB_REPO}/model.bin")),
+    ]
+}
+
+pub fn nllb_present(dir: &Path) -> bool {
+    nllb_pack().iter().all(|m| m.is_present(dir))
+}
+
 pub fn missing(dir: &Path) -> Vec<Model> {
-    catalog().into_iter().filter(|m| !m.is_present(dir)).collect()
+    let mut all = catalog();
+    if dir.join(WANT_NLLB).exists() {
+        all.extend(nllb_pack());
+    }
+    all.into_iter().filter(|m| !m.is_present(dir)).collect()
 }
 
 fn part_path(p: &Path) -> PathBuf {
@@ -99,8 +131,15 @@ fn download(url: &str, dest: &Path, report: impl FnMut(u8)) -> Result<(), String
         report,
     };
     let mut out = File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    io::copy(&mut src, &mut out).map_err(|e| format!("download interrupted: {e}"))?;
-    out.flush().map_err(|e| e.to_string())
+    let n = io::copy(&mut src, &mut out).map_err(|e| format!("download interrupted: {e}"))?;
+    out.flush().map_err(|e| e.to_string())?;
+    // A dropped connection can end the body early without an error: never keep a short file.
+    if let Some(t) = total.filter(|t| *t != n) {
+        return Err(format!(
+            "download incomplete ({n} of {t} bytes); it will retry next start"
+        ));
+    }
+    Ok(())
 }
 
 /// Downloads every missing model. `status` gets human-readable progress lines.

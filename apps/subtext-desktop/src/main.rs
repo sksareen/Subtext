@@ -40,6 +40,7 @@ fn main() {
             // Defaults for a self-contained app; run.sh-style env overrides still win.
             let paths = Paths::from_env();
             let paths_home = paths.home.clone();
+            let models_dir = paths.models.clone();
             let _ = std::fs::create_dir_all(&paths.home);
             let speak_file = paths.home.join("speak");
             for (key, file) in [
@@ -151,10 +152,197 @@ fn main() {
             let langs = LANGS.map(|(code, label)| {
                 CheckMenuItem::with_id(app, format!("lang-{code}"), label, true, code == current, None::<&str>)
             });
-            let langs = langs.into_iter().collect::<Result<Vec<_>, _>>()?;
-            let lang_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
+            let mut langs = langs.into_iter().collect::<Result<Vec<_>, _>>()?;
+            // Every other language NLLB-200 translates into: picking one downloads it once (about 620 MB).
+            const MORE: [(&str, &str); 170] = [
+                ("ace_Arab", "Achinese (Arabic script)"),
+                ("ace_Latn", "Achinese (Latin)"),
+                ("afr_Latn", "Afrikaans"),
+                ("aka_Latn", "Akan"),
+                ("als_Latn", "Albanian"),
+                ("amh_Ethi", "Amharic"),
+                ("hye_Armn", "Armenian"),
+                ("asm_Beng", "Assamese"),
+                ("ast_Latn", "Asturian"),
+                ("awa_Deva", "Awadhi"),
+                ("azj_Latn", "Azerbaijani"),
+                ("ban_Latn", "Balinese"),
+                ("bam_Latn", "Bambara"),
+                ("bjn_Arab", "Banjar (Arabic script)"),
+                ("bjn_Latn", "Banjar (Latin)"),
+                ("bak_Cyrl", "Bashkir"),
+                ("eus_Latn", "Basque"),
+                ("bel_Cyrl", "Belarusian"),
+                ("bem_Latn", "Bemba"),
+                ("bho_Deva", "Bhojpuri"),
+                ("bos_Latn", "Bosnian"),
+                ("bug_Latn", "Buginese"),
+                ("bul_Cyrl", "Bulgarian"),
+                ("yue_Hant", "Cantonese"),
+                ("cat_Latn", "Catalan"),
+                ("ceb_Latn", "Cebuano"),
+                ("tzm_Tfng", "Central Atlas Tamazight"),
+                ("ayr_Latn", "Central Aymara"),
+                ("hne_Deva", "Chhattisgarhi"),
+                ("nya_Latn", "Chichewa"),
+                ("zho_Hant", "Chinese (Traditional)"),
+                ("cjk_Latn", "Chokwe"),
+                ("crh_Latn", "Crimean Tatar"),
+                ("hrv_Latn", "Croatian"),
+                ("dan_Latn", "Danish"),
+                ("prs_Arab", "Dari"),
+                ("dik_Latn", "Dinka"),
+                ("dyu_Latn", "Dyula"),
+                ("dzo_Tibt", "Dzongkha"),
+                ("arz_Arab", "Egyptian Arabic"),
+                ("epo_Latn", "Esperanto"),
+                ("est_Latn", "Estonian"),
+                ("ewe_Latn", "Ewe"),
+                ("fao_Latn", "Faroese"),
+                ("fij_Latn", "Fijian"),
+                ("fin_Latn", "Finnish"),
+                ("fon_Latn", "Fon"),
+                ("fur_Latn", "Friulian"),
+                ("fuv_Latn", "Fulfulde"),
+                ("glg_Latn", "Galician"),
+                ("lug_Latn", "Ganda"),
+                ("kat_Geor", "Georgian"),
+                ("ell_Grek", "Greek"),
+                ("grn_Latn", "Guarani"),
+                ("hat_Latn", "Haitian"),
+                ("hau_Latn", "Hausa"),
+                ("hun_Latn", "Hungarian"),
+                ("isl_Latn", "Icelandic"),
+                ("ibo_Latn", "Igbo"),
+                ("ilo_Latn", "Iloko"),
+                ("acm_Arab", "Iraqi Arabic"),
+                ("gle_Latn", "Irish"),
+                ("jav_Latn", "Javanese"),
+                ("kbp_Latn", "Kabiyè"),
+                ("kea_Latn", "Kabuverdianu"),
+                ("kab_Latn", "Kabyle"),
+                ("kac_Latn", "Kachin"),
+                ("kam_Latn", "Kamba"),
+                ("kan_Knda", "Kannada"),
+                ("knc_Arab", "Kanuri (Arabic script)"),
+                ("knc_Latn", "Kanuri (Latin)"),
+                ("kas_Arab", "Kashmiri (Arabic script)"),
+                ("kas_Deva", "Kashmiri (Devanagari)"),
+                ("kaz_Cyrl", "Kazakh"),
+                ("kik_Latn", "Kikuyu"),
+                ("kmb_Latn", "Kimbundu"),
+                ("kin_Latn", "Kinyarwanda"),
+                ("kir_Cyrl", "Kirghiz"),
+                ("kon_Latn", "Kongo"),
+                ("kmr_Latn", "Kurdish (Kurmanji)"),
+                ("ckb_Arab", "Kurdish (Sorani)"),
+                ("lao_Laoo", "Lao"),
+                ("ltg_Latn", "Latgalian"),
+                ("lvs_Latn", "Latvian"),
+                ("lij_Latn", "Ligurian"),
+                ("lim_Latn", "Limburgan"),
+                ("lin_Latn", "Lingala"),
+                ("lit_Latn", "Lithuanian"),
+                ("lmo_Latn", "Lombard"),
+                ("lua_Latn", "Luba-Lulua"),
+                ("luo_Latn", "Luo"),
+                ("lus_Latn", "Lushai"),
+                ("ltz_Latn", "Luxembourgish"),
+                ("mkd_Cyrl", "Macedonian"),
+                ("mag_Deva", "Magahi"),
+                ("mai_Deva", "Maithili"),
+                ("plt_Latn", "Malagasy"),
+                ("mal_Mlym", "Malayalam"),
+                ("mlt_Latn", "Maltese"),
+                ("mni_Beng", "Manipuri"),
+                ("mri_Latn", "Maori"),
+                ("min_Latn", "Minangkabau"),
+                ("khk_Cyrl", "Mongolian"),
+                ("ary_Arab", "Moroccan Arabic"),
+                ("mos_Latn", "Mossi"),
+                ("ars_Arab", "Najdi Arabic"),
+                ("npi_Deva", "Nepali"),
+                ("apc_Arab", "North Levantine Arabic"),
+                ("nob_Latn", "Norwegian Bokmål"),
+                ("nno_Latn", "Norwegian Nynorsk"),
+                ("nus_Latn", "Nuer"),
+                ("oci_Latn", "Occitan"),
+                ("ory_Orya", "Odia"),
+                ("gaz_Latn", "Oromo"),
+                ("pag_Latn", "Pangasinan"),
+                ("pan_Guru", "Panjabi"),
+                ("pap_Latn", "Papiamento"),
+                ("pbt_Arab", "Pashto"),
+                ("nso_Latn", "Pedi"),
+                ("quy_Latn", "Quechua"),
+                ("ron_Latn", "Romanian"),
+                ("run_Latn", "Rundi"),
+                ("smo_Latn", "Samoan"),
+                ("sag_Latn", "Sango"),
+                ("san_Deva", "Sanskrit"),
+                ("sat_Beng", "Santali"),
+                ("srd_Latn", "Sardinian"),
+                ("gla_Latn", "Scottish Gaelic"),
+                ("srp_Cyrl", "Serbian"),
+                ("shn_Mymr", "Shan"),
+                ("sna_Latn", "Shona"),
+                ("scn_Latn", "Sicilian"),
+                ("szl_Latn", "Silesian"),
+                ("snd_Arab", "Sindhi"),
+                ("sin_Sinh", "Sinhala"),
+                ("slk_Latn", "Slovak"),
+                ("slv_Latn", "Slovenian"),
+                ("som_Latn", "Somali"),
+                ("azb_Arab", "South Azerbaijani"),
+                ("ajp_Arab", "South Levantine Arabic"),
+                ("sot_Latn", "Southern Sotho"),
+                ("sun_Latn", "Sundanese"),
+                ("swh_Latn", "Swahili"),
+                ("ssw_Latn", "Swati"),
+                ("swe_Latn", "Swedish"),
+                ("acq_Arab", "Ta'izzi-Adeni Arabic"),
+                ("tgk_Cyrl", "Tajik"),
+                ("taq_Latn", "Tamasheq (Latin)"),
+                ("taq_Tfng", "Tamasheq (Tifinagh)"),
+                ("tat_Cyrl", "Tatar"),
+                ("bod_Tibt", "Tibetan"),
+                ("tir_Ethi", "Tigrinya"),
+                ("tpi_Latn", "Tok Pisin"),
+                ("tso_Latn", "Tsonga"),
+                ("tsn_Latn", "Tswana"),
+                ("tum_Latn", "Tumbuka"),
+                ("aeb_Arab", "Tunisian Arabic"),
+                ("tuk_Latn", "Turkmen"),
+                ("twi_Latn", "Twi"),
+                ("uig_Arab", "Uighur"),
+                ("umb_Latn", "Umbundu"),
+                ("uzn_Latn", "Uzbek"),
+                ("vec_Latn", "Venetian"),
+                ("war_Latn", "Waray"),
+                ("cym_Latn", "Welsh"),
+                ("wol_Latn", "Wolof"),
+                ("xho_Latn", "Xhosa"),
+                ("ydd_Hebr", "Yiddish"),
+                ("yor_Latn", "Yoruba"),
+                ("zul_Latn", "Zulu"),
+            ];
+            let more = MORE
+                .map(|(code, label)| {
+                    CheckMenuItem::with_id(app, format!("lang-{code}"), label, true, code == current, None::<&str>)
+                })
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?;
+            let more_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
+                more.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
+            let more_menu = Submenu::with_items(app, "More languages (620 MB download)", true, &more_refs)?;
+            let mut lang_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
                 langs.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
+            let more_sep = PredefinedMenuItem::separator(app)?;
+            lang_refs.push(&more_sep);
+            lang_refs.push(&more_menu);
             let lang_menu = Submenu::with_items(app, "Translate to", true, &lang_refs)?;
+            let more_codes: Vec<&'static str> = MORE.iter().map(|(c, _)| *c).collect();
+            langs.extend(more.iter().cloned());
 
             let conversing = std::fs::read_to_string(&conv_file)
                 .map(|s| s.trim() == "on")
@@ -288,6 +476,14 @@ fn main() {
                             }
                             if let Some(p) = &lang_file {
                                 let _ = std::fs::write(p, &id[5..]);
+                            }
+                            if more_codes.contains(&&id[5..]) && !models::nllb_present(&models_dir) {
+                                // First NLLB-only language: fetch NLLB-200, then restart the engine with it.
+                                let _ = std::fs::write(models_dir.join(models::WANT_NLLB), "");
+                                if engine_c.is_active() {
+                                    engine_c.stop();
+                                    engine_c.start();
+                                }
                             }
                         }
                         id if id.starts_with("src-") => {

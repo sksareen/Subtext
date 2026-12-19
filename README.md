@@ -20,19 +20,19 @@ It works with Zoom, YouTube, Twitch, games, or a show in a browser. It taps syst
 
 ## How it compares
 
-Other tools do this well in their own lanes. This is where they differ.
+| | Subtext | Gemini Live Translate | Apple Live Translation | Windows Live Captions | Chrome Live Translate |
+| --- | --- | --- | --- | --- | --- |
+| Any app's audio on a desktop | **Yes** | No | No | Yes (Copilot+ PCs) | Chrome tabs |
+| On-device, offline | **Yes** | No, cloud | Yes | Yes | No |
+| First words on screen | **524 ms** p50 (measured) | "under 2 s" | not published | not published | not published |
+| Translates into | **202 languages** | 70+ | 11 | English | 100+ |
+| Spoken translation | Yes, macOS voices | Yes, in the speaker's voice | Yes, AirPods | No | No |
+| Two-way conversation | Yes | One direction per session | Yes | No | No |
+| Price | **Free, no caps** | Paid plans for Meet | Apple devices | Copilot+ PCs | Free |
+| Open source | **Yes** | No | No | No | No |
 
-| | Subtext | Gemini 4 Live Translate | Pixel Live Translate | Apple Live Translation |
-| --- | --- | --- | --- | --- |
-| Runs | On-device | Cloud | On-device | On-device |
-| Where | Any app on a Mac | Phone app, Google Meet, glasses | Phone calls on Pixel 10+ | FaceTime, Phone, Messages, AirPods |
-| Languages | See below | 70+ | Not compared here | Mac FaceTime: 5 |
-| Output | Captions, optionally spoken | Spoken | Spoken | Spoken |
-| Two-way conversation | No | Yes | Yes | Yes |
-| Cost | Free | Meet needs Google AI Pro or Ultra | Pixel 10+ | Apple devices |
-| Open source | Yes | No | No | No |
-
-The others win on two-way conversation and language count, and their voices are more polished. Subtext is the only one here that captions any app on a desktop, offline, with no time caps. Comparison source: our own research doc from December 2026. Check vendor pages for current details.
+Full scorecard, with Pixel, open-source tools, accuracy numbers, sources and where we are still behind:
+[docs/scorecard.md](docs/scorecard.md).
 
 ## Install
 
@@ -89,7 +89,7 @@ target/release/subtext-live --replay talk.wav --source en --report latency.json
 
 ## Languages
 
-- Translate to: English, Spanish (default), Hindi, French, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic, Russian, Turkish.
+- Translate to: 202 languages. 32 are built in through Hy-MT2 (English, Spanish, French, German, Portuguese, Italian, Hindi, Chinese, Japanese, Korean, Arabic, Russian, Turkish, Vietnamese, Thai, Indonesian and more). Picking any of the other 170 downloads NLLB-200 once (about 620 MB).
 - Speech in: Auto-detect covers about 40 languages. Parakeet handles 25 European languages. Qwen3-ASR handles Chinese, Japanese, Korean, Hindi and others.
 - If the speech is already in the target language, it is shown as is.
 
