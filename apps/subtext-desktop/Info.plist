@@ -4,6 +4,8 @@
 <dict>
   <key>NSAudioCaptureUsageDescription</key>
   <string>Subtext listens to your Mac's system audio to show live translated captions. Audio is processed on this Mac and never leaves it.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Conversation mode translates what you say into the other person's language and speaks it aloud. Audio is processed on this Mac and never leaves it.</string>
   <key>LSUIElement</key>
   <true/>
 </dict>

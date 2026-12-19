@@ -20,6 +20,8 @@ pub enum Input {
     Replay(PathBuf),
     /// Raw 16 kHz mono f32le on stdin (for example from ears-stream).
     Stdin,
+    /// The default microphone (macOS/Windows).
+    Mic,
 }
 
 type Chunk = (Vec<f32>, Instant);
@@ -44,6 +46,7 @@ impl Audio {
                 thread::spawn(move || stdin(tx));
             }
             Input::Capture { pid } => capture(pid, tx)?,
+            Input::Mic => mic(tx)?,
         }
         Ok(Self {
             rx,
@@ -173,4 +176,126 @@ fn capture(pid: Option<u32>, tx: Sender<Chunk>) -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// Streaming mono resampler to 16 kHz (linear interpolation) that emits 20 ms chunks.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+struct MicResampler {
+    rate: f64,
+    pending: Vec<f32>,
+    pos: f64,
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+impl MicResampler {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate: rate as f64,
+            pending: Vec::new(),
+            pos: 0.0,
+        }
+    }
+
+    /// Adds interleaved samples (already f32) and returns the 16 kHz mono samples now available.
+    fn push(&mut self, interleaved: &[f32], channels: usize) -> Vec<f32> {
+        let ch = channels.max(1);
+        self.pending
+            .extend(interleaved.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
+        let step = self.rate / SR as f64;
+        let mut out = Vec::new();
+        while self.pos + 1.0 < self.pending.len() as f64 {
+            let j = self.pos as usize;
+            let f = (self.pos - j as f64) as f32;
+            out.push(self.pending[j] + (self.pending[j + 1] - self.pending[j]) * f);
+            self.pos += step;
+        }
+        let drop = (self.pos as usize).min(self.pending.len());
+        self.pending.drain(..drop);
+        self.pos -= drop as f64;
+        out
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn mic(tx: Sender<Chunk>) -> Result<()> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
+    // The cpal stream is not Send, so it lives (and is kept alive) on its own thread.
+    thread::spawn(move || {
+        let built = (|| -> Result<cpal::Stream> {
+            let dev = cpal::default_host()
+                .default_input_device()
+                .context("no default microphone")?;
+            let cfg = dev.default_input_config().context("microphone config")?;
+            let channels = cfg.channels() as usize;
+            let mut rs = MicResampler::new(cfg.sample_rate().0);
+            let mut pending: Vec<f32> = Vec::new();
+            let step = SR / 50;
+            let mut emit = move |samples: &[f32]| {
+                pending.extend(rs.push(samples, channels));
+                while pending.len() >= step {
+                    let chunk: Vec<f32> = pending.drain(..step).collect();
+                    let _ = tx.send((chunk, Instant::now()));
+                }
+            };
+            let err = |e| eprintln!("microphone: {e}");
+            let stream_cfg: cpal::StreamConfig = cfg.clone().into();
+            let stream = match cfg.sample_format() {
+                cpal::SampleFormat::F32 => {
+                    dev.build_input_stream(&stream_cfg, move |d: &[f32], _| emit(d), err, None)?
+                }
+                cpal::SampleFormat::I16 => dev.build_input_stream(
+                    &stream_cfg,
+                    move |d: &[i16], _| {
+                        let f: Vec<f32> = d.iter().map(|&v| v as f32 / 32768.0).collect();
+                        emit(&f)
+                    },
+                    err,
+                    None,
+                )?,
+                other => bail!("unsupported microphone sample format {other:?}"),
+            };
+            stream.play()?;
+            eprintln!("capturing microphone ({} Hz, {channels} ch)", cfg.sample_rate().0);
+            Ok(stream)
+        })();
+        match built {
+            Ok(stream) => {
+                let _ = ready_tx.send(Ok(()));
+                // Park forever; dropping the stream would stop the microphone.
+                let _keep = stream;
+                loop {
+                    thread::park();
+                }
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(e));
+            }
+        }
+    });
+    ready_rx.recv().context("microphone thread ended")?
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn mic(_tx: Sender<Chunk>) -> Result<()> {
+    bail!("mic input is macOS/Windows only")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mic_resampler_downmixes_and_resamples() {
+        let mut r = MicResampler::new(48000);
+        let stereo = vec![0.5f32; 48000 * 2]; // 1 s
+        let out = r.push(&stereo, 2);
+        assert!((out.len() as i64 - 16000).abs() <= 2, "{}", out.len());
+        assert!(out.iter().all(|&v| (v - 0.5).abs() < 1e-6));
+        // chunked input gives the same total
+        let mut r = MicResampler::new(44100);
+        let n: usize = (0..100).map(|_| r.push(&[0.1; 441], 1).len()).sum();
+        assert!((n as i64 - 16000).abs() <= 2, "{n}");
+    }
 }

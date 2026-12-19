@@ -172,12 +172,18 @@ fn run_feed(app: AppHandle, shared: Arc<Shared>, generation: u64, path: String) 
                     continue;
                 };
                 let is_final = v["final"].as_bool().unwrap_or(true);
-                let original = v["original"].as_str().unwrap_or("").to_string();
+                let mut original = v["original"].as_str().unwrap_or("").to_string();
+                let mut translation = v["translation"].as_str().map(|s| s.to_string());
+                if v["speaker"].as_str() == Some("you") {
+                    // Conversation mode: the user's own (spoken-aloud) lines.
+                    original = prefix_you(original);
+                    translation = translation.map(prefix_you);
+                }
                 let caption = Caption {
                     utterance_id: v["id"].as_u64().unwrap_or(0),
                     original_committed: if is_final { original.clone() } else { String::new() },
                     original_draft: if is_final { String::new() } else { original },
-                    translation: v["translation"].as_str().map(|s| s.to_string()),
+                    translation,
                     is_final,
                     stream_time: shared.now(),
                 };
@@ -186,5 +192,24 @@ fn run_feed(app: AppHandle, shared: Arc<Shared>, generation: u64, path: String) 
                 shared.emit(&app);
             }
         }
+    }
+}
+
+fn prefix_you(s: String) -> String {
+    if s.is_empty() {
+        s
+    } else {
+        format!("You: {s}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn you_prefix() {
+        assert_eq!(prefix_you("hola".into()), "You: hola");
+        assert_eq!(prefix_you(String::new()), "");
     }
 }

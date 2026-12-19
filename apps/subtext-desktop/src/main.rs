@@ -9,11 +9,14 @@ mod macos;
 mod models;
 
 use controller::Controller;
-use engine::{Engine, Paths, Status};
+use engine::{Engine, Paths, Spec, Status};
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{LogicalPosition, LogicalSize, Manager};
+
+/// Conversation mode's microphone engine (a second `Engine` needs its own managed type).
+struct MicEngine(Engine);
 
 const WINDOW_HEIGHT: f64 = 240.0;
 const BOTTOM_MARGIN: f64 = 48.0;
@@ -36,6 +39,7 @@ fn main() {
             let width = window.inner_size()?.width as f64 / window.scale_factor()?;
             // Defaults for a self-contained app; run.sh-style env overrides still win.
             let paths = Paths::from_env();
+            let paths_home = paths.home.clone();
             let _ = std::fs::create_dir_all(&paths.home);
             let speak_file = paths.home.join("speak");
             for (key, file) in [
@@ -70,6 +74,26 @@ fn main() {
                 });
             });
             app.manage(engine.clone());
+            // Conversation mode: a second engine turns your microphone into speech in their language.
+            let their_file = paths_home.join("their_lang");
+            let conv_file = paths_home.join("conversation");
+            let (their_c, status_m) = (their_file.clone(), status_item.clone());
+            let mic = Engine::with_spec(
+                Paths::from_env(),
+                Spec::mic(move || {
+                    std::fs::read_to_string(&their_c)
+                        .map(|s| s.trim().to_string())
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "eng_Latn".into())
+                }),
+                move |st| {
+                    if let Status::Error(e) = st {
+                        let _ = status_m.set_text(format!("Microphone: {e}"));
+                    }
+                },
+            );
+            app.manage(MicEngine(mic.clone()));
             let original = CheckMenuItem::with_id(app, "original", "Show original", true, false, None::<&str>)?;
             // Read translations aloud with an on-device voice; the engine re-reads this file per caption.
             let speaking = std::fs::read_to_string(&speak_file)
@@ -112,6 +136,29 @@ fn main() {
             let lang_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
                 langs.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
             let lang_menu = Submenu::with_items(app, "Translate to", true, &lang_refs)?;
+
+            let conversing = std::fs::read_to_string(&conv_file)
+                .map(|s| s.trim() == "on")
+                .unwrap_or(false);
+            let conv =
+                CheckMenuItem::with_id(app, "conversation", "Conversation mode", true, conversing, None::<&str>)?;
+            let their_current = std::fs::read_to_string(&their_file)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "eng_Latn".into());
+            let theirs = LANGS.map(|(code, label)| {
+                CheckMenuItem::with_id(
+                    app,
+                    format!("their-{code}"),
+                    label,
+                    true,
+                    code == their_current,
+                    None::<&str>,
+                )
+            });
+            let theirs = theirs.into_iter().collect::<Result<Vec<_>, _>>()?;
+            let their_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
+                theirs.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
+            let their_menu = Submenu::with_items(app, "Their language", true, &their_refs)?;
 
             // Spoken language: whisper codes, "auto" detects it per caption.
             const SOURCES: [(&str, &str); 14] = [
@@ -160,6 +207,8 @@ fn main() {
                     &PredefinedMenuItem::separator(app)?,
                     &lang_menu,
                     &src_menu,
+                    &conv,
+                    &their_menu,
                     &original,
                     &speak,
                     &size_menu,
@@ -170,6 +219,7 @@ fn main() {
 
             let (original_c, sizes_c, ctl_c, engine_c) = (original.clone(), sizes.clone(), ctl.clone(), engine.clone());
             let speak_c = speak.clone();
+            let (conv_c, mic_c, theirs_c) = (conv.clone(), mic.clone(), theirs.clone());
             let mut tray =
                 TrayIconBuilder::new()
                     .menu(&menu)
@@ -178,8 +228,31 @@ fn main() {
                         "toggle" => {
                             if engine_c.is_active() {
                                 engine_c.stop();
+                                mic_c.stop();
                             } else {
                                 engine_c.start();
+                                if conv_c.is_checked().unwrap_or(false) {
+                                    mic_c.start();
+                                }
+                            }
+                        }
+                        "conversation" => {
+                            let on = conv_c.is_checked().unwrap_or(false);
+                            let _ = std::fs::write(&conv_file, if on { "on" } else { "off" });
+                            if on && engine_c.is_active() {
+                                mic_c.start();
+                            } else if !on {
+                                mic_c.stop();
+                            }
+                        }
+                        id if id.starts_with("their-") => {
+                            for item in &theirs_c {
+                                let _ = item.set_checked(item.id().as_ref() == id);
+                            }
+                            let _ = std::fs::write(&their_file, &id[6..]);
+                            if mic_c.is_active() {
+                                mic_c.stop();
+                                mic_c.start(); // the language is an argument, so restart
                             }
                         }
                         "speak" => {
@@ -222,6 +295,9 @@ fn main() {
 
             ctl.start();
             engine.start();
+            if conversing {
+                mic.start();
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -230,6 +306,9 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(engine) = app.try_state::<Engine>() {
                     engine.stop();
+                }
+                if let Some(mic) = app.try_state::<MicEngine>() {
+                    mic.0.stop();
                 }
             }
         });

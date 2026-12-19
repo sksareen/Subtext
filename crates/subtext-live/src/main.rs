@@ -149,13 +149,16 @@ type FeedState = (File, HashSet<u64>, HashMap<u64, Option<String>>);
 /// Writes caption records; never lets a late draft overwrite a final.
 struct Feed {
     inner: Mutex<FeedState>,
+    /// Added to every record as "speaker" (conversation mode marks the user's own lines).
+    tag: Option<String>,
 }
 
 impl Feed {
-    fn open(path: &Path) -> Result<Self> {
+    fn open(path: &Path, tag: Option<String>) -> Result<Self> {
         let f = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Self {
             inner: Mutex::new((f, HashSet::new(), HashMap::new())),
+            tag,
         })
     }
 
@@ -177,8 +180,13 @@ impl Feed {
             finals.insert(sh.id);
             last.remove(&sh.id);
         }
-        let rec = serde_json::json!({"id": sh.id, "original": original, "translation": translation, "final": is_final});
-        let _ = writeln!(file, "{rec}");
+        let mut rec =
+            serde_json::json!({"id": sh.id, "original": original, "translation": translation, "final": is_final});
+        if let Some(tag) = &self.tag {
+            rec["speaker"] = serde_json::Value::String(tag.clone());
+        }
+        // One write_all of one line, so two engines appending to the same feed never interleave.
+        let _ = file.write_all(format!("{rec}\n").as_bytes());
         let _ = file.flush();
         let now = Instant::now();
         let mut st = sh.st.lock().unwrap();
@@ -605,6 +613,8 @@ struct Args {
     bench_mt: Option<PathBuf>,
     /// Read final translations aloud (also `$SUBTEXT_HOME/speak` = on).
     speak: bool,
+    /// Adds "speaker": TAG to every feed record (conversation mode: `--tag you`).
+    tag: Option<String>,
     /// Synthesize this text to say.wav and exit.
     say: Option<String>,
 }
@@ -617,6 +627,7 @@ fn parse_args() -> Result<Args> {
         source: None,
         bench_mt: None,
         speak: false,
+        tag: None,
         say: None,
     };
     let mut it = std::env::args().skip(1);
@@ -625,6 +636,8 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "--replay" => a.input = Input::Replay(val()?.into()),
             "--stdin" => a.input = Input::Stdin,
+            "--mic" => a.input = Input::Mic,
+            "--tag" => a.tag = Some(val()?),
             "--pid" => {
                 a.input = Input::Capture {
                     pid: Some(val()?.parse()?),
@@ -638,9 +651,10 @@ fn parse_args() -> Result<Args> {
             "--source" => a.source = Some(val()?),
             "-h" | "--help" => {
                 println!(
-                    "subtext-live [--replay talk.wav | --stdin | --pid N | N] [--target spa_Latn] [--source auto|en|..] [--report latency.json] [--speak]\n\n\
+                    "subtext-live [--replay talk.wav | --stdin | --mic | --pid N | N] [--target spa_Latn] [--source auto|en|..] [--report latency.json] [--speak] [--tag NAME]\n\n\
                      Captures system audio (or one process) and writes translated captions to $SUBTEXT_HOME/feed.jsonl.\n\
                      --replay plays a 16 kHz mono WAV at real-time speed to measure latency without capture.\n\
+                     --mic captions the default microphone (macOS/Windows); $SUBTEXT_ID_BASE offsets caption ids; --tag adds \"speaker\" to feed records.\n\
                      --speak reads each final translation aloud with Kokoro (on-device); --say TEXT writes say.wav and exits."
                 );
                 std::process::exit(0);
@@ -728,7 +742,7 @@ fn main() -> Result<()> {
         qwen,
         lid,
         mt,
-        feed: Feed::open(&feed_path)?,
+        feed: Feed::open(&feed_path, args.tag.clone())?,
         stats: Mutex::default(),
         sticky: Mutex::default(),
         challenger: Mutex::default(),
@@ -770,7 +784,10 @@ fn main() -> Result<()> {
         ctx: &ctx,
         buf: Vec::new(),
         buf_start: 0,
-        next_id: 0,
+        next_id: std::env::var("SUBTEXT_ID_BASE")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0),
     };
     let t = &ctx.tune;
     let pad = secs(t.pad_s);

@@ -75,6 +75,43 @@ impl Status {
     }
 }
 
+/// What one engine process runs: extra command-line arguments and environment, and its log file.
+/// The default is the system-audio captioner; conversation mode adds a microphone one.
+#[derive(Clone)]
+pub struct Spec {
+    args: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    envs: Vec<(String, String)>,
+    log: &'static str,
+}
+
+impl Spec {
+    /// `subtext-live --mic --target <their language> --speak --tag you`, ids offset so both
+    /// engines can append to one feed.
+    pub fn mic(their_lang: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            args: Arc::new(move || {
+                ["--mic", "--target", &their_lang(), "--speak", "--tag", "you"]
+                    .map(String::from)
+                    .to_vec()
+            }),
+            envs: vec![("SUBTEXT_ID_BASE".into(), MIC_ID_BASE.to_string())],
+            log: "engine-mic.log",
+        }
+    }
+}
+
+impl Default for Spec {
+    fn default() -> Self {
+        Self {
+            args: Arc::new(Vec::new),
+            envs: Vec::new(),
+            log: "engine.log",
+        }
+    }
+}
+
+pub const MIC_ID_BASE: u64 = 1_000_000_000;
+
 struct Inner {
     status: Status,
     child: Option<Child>,
@@ -86,12 +123,18 @@ struct Inner {
 pub struct Engine {
     inner: Arc<Mutex<Inner>>,
     paths: Arc<Paths>,
+    spec: Spec,
     on_status: Arc<dyn Fn(&Status) + Send + Sync>,
 }
 
 impl Engine {
     pub fn new(paths: Paths, on_status: impl Fn(&Status) + Send + Sync + 'static) -> Self {
+        Self::with_spec(paths, Spec::default(), on_status)
+    }
+
+    pub fn with_spec(paths: Paths, spec: Spec, on_status: impl Fn(&Status) + Send + Sync + 'static) -> Self {
         Self {
+            spec,
             inner: Arc::new(Mutex::new(Inner {
                 status: Status::Stopped,
                 child: None,
@@ -182,11 +225,13 @@ impl Engine {
                 let _ = fs::write(&path, default);
             }
         }
-        let log = File::create(p.home.join("engine.log")).map_err(|e| e.to_string())?;
+        let log = File::create(p.home.join(self.spec.log)).map_err(|e| e.to_string())?;
         let log2 = log.try_clone().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
         cmd.env("SUBTEXT_HOME", &p.home)
             .env("SUBTEXT_MODELS", &p.models)
+            .args((self.spec.args)())
+            .envs(self.spec.envs.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(log2);
@@ -213,7 +258,7 @@ impl Engine {
                 Ok(Some(st)) => {
                     g.child = None;
                     drop(g);
-                    let tail = log_tail(&self.paths.home.join("engine.log"));
+                    let tail = log_tail(&self.paths.home.join(self.spec.log));
                     let msg = match tail {
                         Some(t) => format!("engine exited ({st}): {t}"),
                         None => format!("engine exited ({st})"),

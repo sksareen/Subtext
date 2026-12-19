@@ -58,6 +58,15 @@ Changes apply from the next caption. `./run.sh <pid>` captions a single app.
 
 State lives in `~/.subtext` (`SUBTEXT_HOME`), models in `~/.subtext/models` (`SUBTEXT_MODELS`).
 
+## Conversation mode
+
+Two engines can share one feed. The default one captions system audio (the other person). A second one,
+`subtext-live --mic --target eng_Latn --speak --tag you`, translates your microphone into their language and
+speaks it. Give it `SUBTEXT_ID_BASE=1000000000` and the same `SUBTEXT_FEED` so caption ids do not clash;
+records from `--tag you` carry `"speaker":"you"` and the overlay prefixes them with "You: ". `--mic` works on
+macOS and Windows only. The menu bar app starts both from **Conversation mode** and **Their language**. Use
+headphones, or your own spoken translation is captured back by the system-audio engine.
+
 ## Latency
 
 Both engines log each caption's latency and print p50 / p95 in milliseconds when you stop them:

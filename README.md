@@ -15,6 +15,7 @@ It works with Zoom, YouTube, Twitch, games, or a show in a browser. It taps syst
 - Captions appear as people speak. Words show up first, and the translation replaces them as soon as it is ready.
 - Pick the target language from the menu bar icon. Spoken language can be auto-detected or pinned.
 - Turn on **Speak translations** and each translated line is read aloud too, by an on-device voice.
+- Turn on **Conversation mode** and your own microphone is translated into the other person's language (pick it under **Their language**) and spoken aloud, while their audio keeps being captioned for you. Your lines show as "You: ...".
 - Everything runs on your machine. No account, no API key, no time cap.
 
 ## How it compares
