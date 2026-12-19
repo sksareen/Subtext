@@ -236,8 +236,7 @@ impl Ctx {
     /// Auto mode: one caption's language check (`found`) votes for the spoken language. The
     /// language only changes after two captions in a row agree on a new one, so one misheard line
     /// (music, a loanword, Hindi transliterated into Latin letters) can't flip a whole video.
-    /// `sure` (a long transcript in a clearly different language) switches at once.
-    fn vote(&self, found: &str, sure: bool) -> String {
+    fn vote(&self, found: &str) -> String {
         let mut cur = self.sticky.lock().unwrap();
         let mut ch = self.challenger.lock().unwrap();
         match cur.as_deref() {
@@ -248,7 +247,7 @@ impl Ctx {
                     Some((l, n)) if l == found => n + 1,
                     _ => 1,
                 };
-                if sure || n >= 2 {
+                if n >= 2 {
                     log(format!("spoken language: {} -> {found}", cur.as_deref().unwrap_or("?")));
                     *cur = Some(found.to_string());
                     *ch = None;
@@ -343,7 +342,8 @@ impl Mt {
                             st.lang.as_deref().unwrap_or("?")
                         ));
                         st.lang = Some(l.to_string());
-                        ctx.vote(l, true);
+                        // One vote, not a switch: Qwen3 sometimes writes Hindi in Latin letters.
+                        ctx.vote(l);
                     }
                 }
             }
@@ -428,7 +428,7 @@ fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
                     .unwrap_or_else(|| "en".into())
             }
         };
-        let lang = if found_any { ctx.vote(&lang, false) } else { lang };
+        let lang = if found_any { ctx.vote(&lang) } else { lang };
         let engine = (!parakeet_speaks(&lang) && ctx.qwen.is_some()).then_some(Engine::Qwen);
         sh.set_lang(lang, engine);
     }
@@ -564,7 +564,7 @@ impl Loop<'_> {
         if self.ctx.source() == "auto" && !lang.is_empty() {
             // Drafts follow the current language; each final casts one vote.
             let lang = if is_final {
-                self.ctx.vote(&lang, false)
+                self.ctx.vote(&lang)
             } else {
                 self.ctx.sticky.lock().unwrap().clone().unwrap_or(lang)
             };
@@ -878,8 +878,14 @@ fn main() -> Result<()> {
             }
         }
 
-        // Speech in progress: draft it every DECODE_MS of new audio.
-        if vad.detected() {
+        // Speech in progress: draft it every DECODE_MS of new audio, but only while keeping up with
+        // real time. More than half a second of audio waiting means decoding is behind (a slow
+        // machine, or Qwen3 on a long caption): drafts would only push the finals further back.
+        let behind = samples.len() > SR / 2;
+        if behind && std::env::var_os("SUBTEXT_DEBUG").is_some() {
+            log(format!("behind by {} ms: skipping drafts", samples.len() * 1000 / SR));
+        }
+        if vad.detected() && !behind {
             if utt.is_none() {
                 // Silero needs min_speech_duration to fire; start a little before that, but never
                 // leave a gap after a caption that was just cut (long speech is split without a pause).
@@ -895,8 +901,15 @@ fn main() -> Result<()> {
             // Back off when decoding is slow so drafts never starve the final or translation, but
             // never before the first words of a caption are on screen: that wait is the latency people see.
             // (Qwen3-ASR re-decodes the whole utterance each time, but the first draft is short.)
+            // Qwen3-ASR invents Chinese from a fraction of a second of audio ("过去。"), so its first
+            // draft waits for one second of speech.
+            let qwen = u.sh.engine() == Engine::Qwen;
             let every = if u.text.is_empty() {
-                t.decode_s
+                if qwen {
+                    1.4f32.max(t.decode_s)
+                } else {
+                    t.decode_s
+                }
             } else {
                 t.decode_s.max(2.0 * draft_cost)
             };

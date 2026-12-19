@@ -111,9 +111,15 @@ fn read_wav(path: &PathBuf) -> Result<Vec<f32>> {
 fn replay(mut samples: Vec<f32>, tx: Sender<Chunk>) {
     samples.resize(samples.len() + 2 * SR, 0.0); // trailing silence ends the last utterance
     let step = SR / 50; // 20 ms, like Core Audio
+                        // SUBTEXT_REPLAY_SPEED=0.5 plays at half speed: a slow test machine can then check what a fast
+                        // one would caption (latencies are not comparable).
+    let speed: f64 = std::env::var("SUBTEXT_REPLAY_SPEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
     let t0 = Instant::now();
     for (i, chunk) in samples.chunks(step).enumerate() {
-        let due = t0 + Duration::from_secs_f64((i * step) as f64 / SR as f64);
+        let due = t0 + Duration::from_secs_f64((i * step) as f64 / SR as f64 / speed.max(0.01));
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
             thread::sleep(wait);
         }
