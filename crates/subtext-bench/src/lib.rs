@@ -6,6 +6,7 @@
 //! * [`scorecard`]: per-run JSON, the quick line, markdown.
 //! * [`compare`]: the regression gate against `bench/thresholds.json`.
 //! * [`runner`]: backend registry and clip runner.
+//! * [`translate`]: text-only translation eval (chrF per direction, latency).
 //! * [`golden`]: synthetic golden clips.
 //! * [`cli`]: the `subtext-bench` command line.
 
@@ -17,3 +18,4 @@ pub mod metrics;
 pub mod normalize;
 pub mod runner;
 pub mod scorecard;
+pub mod translate;

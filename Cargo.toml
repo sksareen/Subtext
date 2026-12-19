@@ -12,6 +12,9 @@ rust-version = "1.80"
 subtext-core = { path = "crates/subtext-core" }
 subtext-fakes = { path = "crates/subtext-fakes" }
 subtext-ears = { path = "crates/subtext-ears" }
+subtext-speech = { path = "crates/subtext-speech" }
+subtext-whisper = { path = "crates/subtext-whisper" }
+subtext-translate = { path = "crates/subtext-translate" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"

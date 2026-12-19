@@ -449,6 +449,29 @@ mod tests {
     }
 
     #[test]
+    fn chrf_matches_sacrebleu() {
+        // sacrebleu 2.6.0 CHRF() defaults (nc:6 nw:0 space:no case:mixed), corpus and sentence scores.
+        let hyps = [
+            "The cat sat on the mat.",
+            "Hola mundo, esto es una prueba.",
+            "Das ist ein kleiner Test",
+        ];
+        let refs = [
+            "The cat is sitting on the mat.",
+            "Hola, mundo. Esto es una prueba m\u{e1}s larga.",
+            "Dies ist ein kleiner Test.",
+        ];
+        let expected = [49.6485170311433, 52.34506234692369, 81.77190042650754];
+        let mut corpus = ChrfStats::default();
+        for ((h, r), e) in hyps.iter().zip(refs).zip(expected) {
+            let st = ChrfStats::new(r, h);
+            assert!((st.score() - e).abs() < 1e-9, "{} vs {e}", st.score());
+            corpus.add(&st);
+        }
+        assert!((corpus.score() - 59.5152836168875).abs() < 1e-9, "{}", corpus.score());
+    }
+
+    #[test]
     fn chrf_hand_computed_unigram_only() {
         // ref "ab", hyp "ac": 1-grams match 1/2 -> P=R=0.5, no higher orders overlap in existence
         // (2-grams exist on both sides with 0 matches -> P=R=0 averaged with the unigram).

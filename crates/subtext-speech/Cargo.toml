@@ -1,0 +1,17 @@
+[package]
+name = "subtext-speech"
+description = "Speech-to-text backends (Moonshine, Parakeet, Qwen3-ASR) for Subtext, on sherpa-onnx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "subtext_speech"
+
+[dependencies]
+subtext-core.workspace = true
+sherpa-onnx = "=2.0.4"
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -43,6 +43,30 @@ Output: 101 tests passing on Linux, clippy clean. macOS and Windows capture and 
 code type-check but have not run on real hardware yet (checklists in src/capture/macos.rs,
 src/capture/windows.rs and docs/overlay-bakeoff.md).
 
+## Phase 2b: Speech and Translate bake-offs (week 1, part 2)
+
+Started 2026-12-17 00:10 UTC on the Subtext cloud environment, results and PR at about 05:45 UTC
+(about 5 h 35 min wall time). About 1 h of that was lost to a session restart before the workers
+started, and about 2 h 50 min was the race itself: models run one at a time on a 4-vCPU box so speed
+numbers are comparable. Agents were idle during the race, so it cost almost no tokens.
+
+| Swarm / role | Model | Work | Tokens | Tool calls | Wall time |
+| --- | --- | --- | --- | --- | --- |
+| Orchestrator | Opus 5.5 | Network setup (4 Hugging Face hosts), datasets, briefs, merges, native-lib clash fix, race runs, write-ups | not measured | about 75 | whole phase |
+| Speech worker (sherpa-onnx) | Sonnet 5.5 | subtext-speech: Moonshine, Parakeet TDT v3, Qwen3-ASR 0.6B backends | 111,721 | 26 | 25 min 16 s |
+| Speech worker (whisper.cpp) | Sonnet 5.5 | subtext-whisper: Whisper small and large-v3 turbo backends | 101,994 | 24 | 71 min 30 s |
+| Translate worker | Sonnet 5.5 | subtext-translate: Hy-MT2 1.8B (llama.cpp) and NLLB-200 (ORT), FLEURS text pairs, `subtext-bench translate` with chrF | 156,575 | 46 | 28 min 34 s |
+| **Workers total** | | | **370,290** | **96** | |
+
+Running total, workers only: 923,380 tokens across 7 worker runs.
+
+Machine time for the race: speech accuracy pass 1 h 52 min (Whisper turbo alone took 1 h 18 min),
+streaming pass 6 min, translation 50 min.
+
+Results: docs/speech-bakeoff.md and docs/translate-bakeoff.md. Picks: Parakeet TDT v3 for speech
+(EdAcc WER 26.3% vs 30%+ for the rest, 15x faster than real time), Qwen3-ASR 0.6B as the clean-speech and
+CJK candidate; Hy-MT2 1.8B for translation (chrF 59.2 vs 58.3, much stronger into zh/ja/ko).
+
 ## Phase 3: Native engine (subtext-live, Rust port of live.py v0.2)
 
 2026-12-18 01:46 to 02:35 UTC (about 50 minutes wall time). No worker agents: one Opus 5.5 thread did
@@ -59,7 +83,7 @@ Latency on the 4 vCPU cloud box, same 160 s replay, spoken language pinned (p50 
 The translation gap is CTranslate2's backend on Intel (MKL in the Python wheel, ruy in the Rust build).
 Both use Apple Accelerate on a Mac; the Mac run decides whether `run.sh` keeps the native engine as default.
 
-Mac (M2 Air) run, 2026-12-18 07:2x UTC, before the fix below (p50 / p95 ms): Rust first words 1,169 / 2,952,
+Mac (M2 MacBook Pro) run, 2026-12-18 07:2x UTC, before the fix below (p50 / p95 ms): Rust first words 1,169 / 2,952,
 first translation 1,479 / 3,325; Python 508 / 2,596 and 1,118 / 3,188. Translation alone: Rust 998, Python 1,089.
 Cause of the first-words gap: the draft back-off (2x the smoothed decode cost) also delayed the *first* draft of
 each caption. Fix: no back-off until a caption's first words are on screen (both engines). Cloud Rust first
