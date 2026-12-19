@@ -256,6 +256,46 @@ impl Voice {
     }
 }
 
+/// System voice locale for a target (macOS `say` locale prefix) and the natural voices to prefer.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub fn system_locale(nllb: &str) -> Option<(&'static str, &'static [&'static str])> {
+    Some(match nllb {
+        "eng_Latn" => ("en_US", &["Samantha", "Alex"][..]),
+        "spa_Latn" => ("es_", &["Monica", "Paulina"][..]),
+        "fra_Latn" => ("fr_", &["Thomas", "Amélie"][..]),
+        "deu_Latn" => ("de_", &["Anna"][..]),
+        "ita_Latn" => ("it_", &["Alice"][..]),
+        "por_Latn" => ("pt_", &["Luciana", "Joana"][..]),
+        "jpn_Jpan" => ("ja_", &["Kyoko"][..]),
+        "kor_Hang" => ("ko_", &["Yuna"][..]),
+        "zho_Hans" => ("zh_CN", &["Tingting", "Ting-Ting"][..]),
+        "arb_Arab" => ("ar_", &["Majed", "Maged"][..]),
+        "rus_Cyrl" => ("ru_", &["Milena"][..]),
+        "tur_Latn" => ("tr_", &["Yelda"][..]),
+        "hin_Deva" => ("hi_", &["Lekha"][..]),
+        "nld_Latn" => ("nl_", &["Xander", "Ellen"][..]),
+        "pol_Latn" => ("pl_", &["Zosia"][..]),
+        "ukr_Cyrl" => ("uk_", &["Lesya"][..]),
+        "vie_Latn" => ("vi_", &["Linh"][..]),
+        "ind_Latn" => ("id_", &["Damayanti"][..]),
+        "tha_Thai" => ("th_", &["Kanya"][..]),
+        "heb_Hebr" => ("he_", &["Carmit"][..]),
+        "ces_Latn" => ("cs_", &["Zuzana"][..]),
+        "zsm_Latn" => ("ms_", &["Amira"][..]),
+        "ben_Beng" => ("bn_", &["Piya"][..]),
+        "tam_Taml" => ("ta_", &["Vani"][..]),
+        "tel_Telu" => ("te_", &["Geeta"][..]),
+        "mar_Deva" => ("mr_", &[][..]),
+        "guj_Gujr" => ("gu_", &[][..]),
+        "urd_Arab" => ("ur_", &[][..]),
+        "pes_Arab" => ("fa_", &[][..]),
+        "tgl_Latn" => ("fil_", &[][..]),
+        "khm_Khmr" => ("km_", &[][..]),
+        "mya_Mymr" => ("my_", &[][..]),
+        _ => return None,
+    })
+}
+
 // ------------------------------------------------------------------ macOS system voices
 
 #[cfg(target_os = "macos")]
@@ -289,43 +329,7 @@ mod system {
         })
     }
 
-    pub fn locale(nllb: &str) -> Option<(&'static str, &'static [&'static str])> {
-        Some(match nllb {
-            "eng_Latn" => ("en_US", &["Samantha", "Alex"][..]),
-            "spa_Latn" => ("es_", &["Monica", "Paulina"][..]),
-            "fra_Latn" => ("fr_", &["Thomas", "Amélie"][..]),
-            "deu_Latn" => ("de_", &["Anna"][..]),
-            "ita_Latn" => ("it_", &["Alice"][..]),
-            "por_Latn" => ("pt_", &["Luciana", "Joana"][..]),
-            "jpn_Jpan" => ("ja_", &["Kyoko"][..]),
-            "kor_Hang" => ("ko_", &["Yuna"][..]),
-            "zho_Hans" => ("zh_CN", &["Tingting", "Ting-Ting"][..]),
-            "arb_Arab" => ("ar_", &["Majed", "Maged"][..]),
-            "rus_Cyrl" => ("ru_", &["Milena"][..]),
-            "tur_Latn" => ("tr_", &["Yelda"][..]),
-            "hin_Deva" => ("hi_", &["Lekha"][..]),
-            "nld_Latn" => ("nl_", &["Xander", "Ellen"][..]),
-            "pol_Latn" => ("pl_", &["Zosia"][..]),
-            "ukr_Cyrl" => ("uk_", &["Lesya"][..]),
-            "vie_Latn" => ("vi_", &["Linh"][..]),
-            "ind_Latn" => ("id_", &["Damayanti"][..]),
-            "tha_Thai" => ("th_", &["Kanya"][..]),
-            "heb_Hebr" => ("he_", &["Carmit"][..]),
-            "ces_Latn" => ("cs_", &["Zuzana"][..]),
-            "zsm_Latn" => ("ms_", &["Amira"][..]),
-            "ben_Beng" => ("bn_", &["Piya"][..]),
-            "tam_Taml" => ("ta_", &["Vani"][..]),
-            "tel_Telu" => ("te_", &["Geeta"][..]),
-            "mar_Deva" => ("mr_", &[][..]),
-            "guj_Gujr" => ("gu_", &[][..]),
-            "urd_Arab" => ("ur_", &[][..]),
-            "pes_Arab" => ("fa_", &[][..]),
-            "tgl_Latn" => ("fil_", &[][..]),
-            "khm_Khmr" => ("km_", &[][..]),
-            "mya_Mymr" => ("my_", &[][..]),
-            _ => return None,
-        })
-    }
+    pub use super::system_locale as locale;
 
     /// The installed voice for a language: a known natural voice first, then any with the locale.
     fn pick(nllb: &str) -> Option<String> {
@@ -366,7 +370,64 @@ mod system {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+// ------------------------------------------------------------------ Windows system voices
+
+/// Windows: the installed SAPI voices (System.Speech), through PowerShell.
+#[cfg(target_os = "windows")]
+mod system {
+    use std::process::Command;
+
+    use anyhow::{bail, Context, Result};
+
+    use super::Speech;
+
+    pub const AVAILABLE: bool = true;
+    pub use super::system_locale as locale;
+
+    const SCRIPT: &str = r#"
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$want = $env:SUBTEXT_SAY_LANG
+$v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $want } | Select-Object -First 1
+if (-not $v) { exit 3 }
+$s.SelectVoice($v.VoiceInfo.Name)
+$s.Rate = [int]$env:SUBTEXT_SAY_RATE
+$s.SetOutputToWaveFile($env:SUBTEXT_SAY_OUT)
+$s.Speak($env:SUBTEXT_SAY_TEXT)
+$s.Dispose()
+"#;
+
+    pub fn say(text: &str, nllb: &str, speed: f32) -> Result<Speech> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let Some((loc, _)) = locale(nllb) else {
+            bail!("no Windows voice for {nllb}");
+        };
+        let lang = loc.split('_').next().unwrap_or(loc);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("subtext-say-{}-{n}.wav", std::process::id()));
+        // SAPI rate runs -10..10; 0 is natural.
+        let rate = (((speed - 1.0) * 10.0).round() as i32).clamp(-10, 10);
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("SUBTEXT_SAY_LANG", lang)
+            .env("SUBTEXT_SAY_RATE", rate.to_string())
+            .env("SUBTEXT_SAY_OUT", &path)
+            .env("SUBTEXT_SAY_TEXT", text)
+            .status()
+            .context("run powershell")?;
+        if status.code() == Some(3) {
+            bail!("no Windows voice installed for {lang} (Settings > Time & language > Speech)");
+        }
+        if !status.success() {
+            bail!("Windows speech failed with {status}");
+        }
+        let speech = super::read_wav(&path);
+        let _ = std::fs::remove_file(&path);
+        speech
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod system {
     use anyhow::{bail, Result};
 
@@ -383,7 +444,7 @@ mod system {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 fn read_wav(path: &Path) -> Result<Speech> {
     let mut r = hound::WavReader::open(path)?;
     let spec = r.spec();
