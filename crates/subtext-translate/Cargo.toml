@@ -1,0 +1,20 @@
+[package]
+name = "subtext-translate"
+description = "Real translation backends for Subtext: Hy-MT2 1.8B (llama.cpp) and NLLB-200 600M (ONNX Runtime)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "subtext_translate"
+
+[dependencies]
+subtext-core.workspace = true
+serde_json.workspace = true
+# Heavy native dependencies live in this crate only. llama.cpp is built from source (needs cmake + clang).
+llama-cpp-2 = "0.1.161"
+# Same pin and load-dynamic mode as subtext-ears: libonnxruntime is found via ORT_DYLIB_PATH at run time.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-22", "load-dynamic"] }
+libloading = "0.9"
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

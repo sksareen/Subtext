@@ -1,0 +1,35 @@
+[package]
+name = "subtext-live"
+description = "Subtext live captions engine: system audio -> Silero VAD -> streaming Parakeet / Qwen3-ASR -> Hy-MT2 / NLLB-200 -> caption feed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "subtext-live"
+path = "src/main.rs"
+
+[dependencies]
+subtext-core.workspace = true
+subtext-ears = { workspace = true }
+# sherpa-onnx links its own ONNX Runtime statically: VAD, Parakeet, Whisper and language ID all run on it.
+sherpa-onnx = "=2.0.4"
+# CTranslate2, the same runtime as the Python demo (int8 NLLB). Built from source with cmake.
+ct2rs = { version = "0.12", default-features = false, features = ["ruy"] }
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+anyhow = "1"
+regex = "1"
+hound.workspace = true
+serde_json.workspace = true
+ctrlc = "3"
+# Names the language of a Latin- or Cyrillic-script transcript when Qwen3-ASR does not.
+whatlang = "0.18"
+
+# On macOS CTranslate2 runs on Apple Accelerate, as the Python ctranslate2 wheel does on Apple Silicon.
+[target.'cfg(target_os = "macos")'.dependencies]
+ct2rs = { version = "0.12", default-features = false, features = ["ruy", "accelerate"] }
+
+# Spoken output plays through the default output device (Linux only synthesizes).
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+cpal = "0.15"

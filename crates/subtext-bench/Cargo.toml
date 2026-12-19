@@ -1,0 +1,38 @@
+[package]
+name = "subtext-bench"
+description = "Evaluation harness for Subtext: manifests, metrics, scorecards and the regression gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "subtext_bench"
+
+[[bin]]
+name = "subtext-bench"
+path = "src/main.rs"
+
+[features]
+# Each native backend family is optional. whisper.cpp and llama.cpp each bundle their own ggml,
+# and sherpa-onnx bundles a static ONNX Runtime; linking all three into one binary crashed the
+# sherpa backends at runtime (munmap_chunk: invalid pointer). The bake-off builds one family per
+# binary: e.g. `--features sherpa`.
+# Off by default so the CI gate binary (fake backend) stays light and links no native runtimes.
+default = []
+sherpa = ["dep:subtext-speech"]
+whisper = ["dep:subtext-whisper"]
+mt = ["dep:subtext-translate"]
+
+[dependencies]
+subtext-core.workspace = true
+subtext-fakes.workspace = true
+subtext-ears.workspace = true
+subtext-speech = { workspace = true, optional = true }
+subtext-whisper = { workspace = true, optional = true }
+subtext-translate = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

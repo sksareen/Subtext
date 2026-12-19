@@ -1,0 +1,55 @@
+name: Release
+
+# Push a tag like v0.1.0 to build Subtext.app and a .dmg and attach it to a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-dmg:
+    runs-on: macos-latest # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      # ct2rs-sys/sherpa-onnx build with cmake; make sure it is the arm64 one.
+      - name: Install arm64 cmake
+        run: brew install cmake
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+
+      - name: Build Subtext.app and .dmg
+        run: apps/subtext-desktop/scripts/package-mac.sh
+        # TODO(signing): to sign and notarize, add these repository secrets and uncomment:
+        #   APPLE_CERTIFICATE            base64 of the Developer ID Application .p12
+        #   APPLE_CERTIFICATE_PASSWORD   password of that .p12
+        #   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: Name (TEAMID)"
+        #   APPLE_ID, APPLE_PASSWORD (app-specific password), APPLE_TEAM_ID   for notarization
+        # env:
+        #   APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        #   APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        #   APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        #   APPLE_ID: ${{ secrets.APPLE_ID }}
+        #   APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        #   APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        # Tauri imports the certificate into a temp keychain and signs the bundled
+        # subtext-live / subtext-hymt too. Until then the dmg is UNSIGNED: users must
+        # right-click > Open (or run `xattr -dr com.apple.quarantine /Applications/Subtext.app`).
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          generate_release_notes: true

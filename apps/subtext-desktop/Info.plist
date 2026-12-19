@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Subtext listens to your Mac's system audio to show live translated captions. Audio is processed on this Mac and never leaves it.</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>

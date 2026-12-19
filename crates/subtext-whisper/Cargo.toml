@@ -1,0 +1,14 @@
+[package]
+name = "subtext-whisper"
+description = "Whisper (whisper.cpp) speech-to-text backend for Subtext"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "subtext_whisper"
+
+[dependencies]
+subtext-core.workspace = true
+whisper-rs = "0.16"

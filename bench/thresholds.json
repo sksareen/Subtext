@@ -1,0 +1,10 @@
+{
+  "wer": { "abs": 0.3 },
+  "cer": { "abs": 0.3 },
+  "wer_accent_worst": { "abs": 1.0 },
+  "lat_p95": { "rel": 0.10 },
+  "tr_lat_p95": { "rel": 0.10 },
+  "flicker": { "abs": 1.0 },
+  "halluc_per_h": { "abs": 0.5 },
+  "chrf": { "abs": 1.0, "higher_is_better": true }
+}

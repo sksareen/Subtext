@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.80"
+
+[workspace.dependencies]
+subtext-core = { path = "crates/subtext-core" }
+subtext-fakes = { path = "crates/subtext-fakes" }
+subtext-ears = { path = "crates/subtext-ears" }
+subtext-speech = { path = "crates/subtext-speech" }
+subtext-whisper = { path = "crates/subtext-whisper" }
+subtext-translate = { path = "crates/subtext-translate" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+hound = "3"
+subtext-bench = { path = "crates/subtext-bench" }
+subtext-overlay-model = { path = "crates/subtext-overlay-model" }

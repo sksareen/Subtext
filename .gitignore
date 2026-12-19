@@ -1,0 +1,8 @@
+/target
+/bench/data/
+/bench/results/
+*.wav.part
+/apps/*/gen/
+/bench/models/
+*.whl
+/apps/*/binaries/

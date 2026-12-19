@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux system libraries (Tauri, fonts)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev fonts-dejavu-core
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # rust-cache restores target/sherpa-onnx-prebuilt without its static libraries, and
+      # sherpa-onnx-sys then trusts the empty directory and fails to link. Let it re-extract.
+      - name: Drop cached sherpa-onnx prebuilt libs
+        shell: bash
+        run: rm -rf target/sherpa-onnx-prebuilt
+
+      - name: Format check
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  bench-gate:
+    name: bench gate (quick, fake backend)
+    runs-on: ubuntu-latest
+    needs: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux system libraries (Tauri, fonts)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev fonts-dejavu-core
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build subtext-bench (release)
+        run: cargo build --release -p subtext-bench
+
+      - name: Quick eval on fake backend
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo run --release -p subtext-bench -- run \
+            --manifest bench/golden/manifest.jsonl \
+            --backend fake \
+            --out bench-results.json \
+            --quick
+
+      - name: Compare against baseline
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo run --release -p subtext-bench -- compare \
+            bench/baseline/fake.json bench-results.json 2>&1 | tee bench-compare.txt
+
+      - name: Write quick-eval line to job summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -s bench-compare.txt ]; then
+            echo "Quick eval (fake backend): $(tail -n 1 bench-compare.txt)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Quick eval (fake backend): no comparison output (see step logs)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload bench results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench-results.json
+          if-no-files-found: warn

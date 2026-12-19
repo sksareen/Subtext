@@ -1,0 +1,253 @@
+//! Renderer A: Tauri overlay. Runs the fake pipeline and pushes `Frame` JSON
+//! to a transparent, click-through, always-on-top window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod controller;
+mod engine;
+#[cfg(target_os = "macos")]
+mod macos;
+mod models;
+
+use controller::Controller;
+use engine::{Engine, Paths, Status};
+use std::sync::Arc;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::TrayIconBuilder;
+use tauri::{LogicalPosition, LogicalSize, Manager};
+
+const WINDOW_HEIGHT: f64 = 240.0;
+const BOTTOM_MARGIN: f64 = 48.0;
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let window = app.get_webview_window("overlay").ok_or("overlay window missing")?;
+            place_window(&window)?;
+            window.set_ignore_cursor_events(true)?;
+            window.set_always_on_top(true)?;
+            window.set_visible_on_all_workspaces(true)?;
+            #[cfg(target_os = "macos")]
+            macos::make_overlay_panel(&window);
+            window.show()?;
+
+            let width = window.inner_size()?.width as f64 / window.scale_factor()?;
+            // Defaults for a self-contained app; run.sh-style env overrides still win.
+            let paths = Paths::from_env();
+            let _ = std::fs::create_dir_all(&paths.home);
+            let speak_file = paths.home.join("speak");
+            for (key, file) in [
+                ("SUBTEXT_FEED", "feed.jsonl"),
+                ("SUBTEXT_LANG_FILE", "target_lang"),
+                ("SUBTEXT_SRC_FILE", "source_lang"),
+            ] {
+                if std::env::var_os(key).is_none() {
+                    std::env::set_var(key, paths.home.join(file));
+                }
+            }
+            for (file, default) in [("target_lang", "spa_Latn"), ("source_lang", "auto")] {
+                let p = paths.home.join(file);
+                if std::fs::read_to_string(&p).map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    let _ = std::fs::write(&p, default);
+                }
+            }
+            if std::env::var_os("SUBTEXT_SHOW_ORIGINAL").is_none() {
+                std::env::set_var("SUBTEXT_SHOW_ORIGINAL", "1");
+            }
+            let ctl = Arc::new(Controller::new(app.handle().clone(), width));
+            app.manage(ctl.clone());
+
+            let status_item = MenuItem::with_id(app, "status", "Stopped", false, None::<&str>)?;
+            let toggle = MenuItem::with_id(app, "toggle", "Start captions", true, None::<&str>)?;
+            let (status_c, toggle_s) = (status_item.clone(), toggle.clone());
+            let engine = Engine::new(paths, move |st| {
+                let _ = status_c.set_text(st.label());
+                let _ = toggle_s.set_text(match st {
+                    Status::Stopped | Status::Error(_) => "Start captions",
+                    _ => "Stop captions",
+                });
+            });
+            app.manage(engine.clone());
+            let original = CheckMenuItem::with_id(app, "original", "Show original", true, false, None::<&str>)?;
+            // Read translations aloud with an on-device voice; the engine re-reads this file per caption.
+            let speaking = std::fs::read_to_string(&speak_file)
+                .map(|s| s.trim() == "on")
+                .unwrap_or(false);
+            let speak = CheckMenuItem::with_id(app, "speak", "Speak translations", true, speaking, None::<&str>)?;
+            let sizes = [("s", "Small"), ("m", "Medium"), ("l", "Large")].map(|(id, label)| {
+                CheckMenuItem::with_id(app, format!("size-{id}"), label, true, id == "m", None::<&str>)
+            });
+            let sizes = sizes.into_iter().collect::<Result<Vec<_>, _>>()?;
+            let size_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
+                sizes.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
+            let size_menu = Submenu::with_items(app, "Caption size", true, &size_refs)?;
+            // Live-demo hack: target language picker, written to SUBTEXT_LANG_FILE for the pipeline.
+            const LANGS: [(&str, &str); 13] = [
+                ("eng_Latn", "English"),
+                ("spa_Latn", "Spanish"),
+                ("hin_Deva", "Hindi"),
+                ("fra_Latn", "French"),
+                ("deu_Latn", "German"),
+                ("ita_Latn", "Italian"),
+                ("por_Latn", "Portuguese"),
+                ("jpn_Jpan", "Japanese"),
+                ("kor_Hang", "Korean"),
+                ("zho_Hans", "Chinese"),
+                ("arb_Arab", "Arabic"),
+                ("rus_Cyrl", "Russian"),
+                ("tur_Latn", "Turkish"),
+            ];
+            let lang_file = std::env::var("SUBTEXT_LANG_FILE").ok();
+            let current = lang_file
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| "spa_Latn".into());
+            let langs = LANGS.map(|(code, label)| {
+                CheckMenuItem::with_id(app, format!("lang-{code}"), label, true, code == current, None::<&str>)
+            });
+            let langs = langs.into_iter().collect::<Result<Vec<_>, _>>()?;
+            let lang_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
+                langs.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
+            let lang_menu = Submenu::with_items(app, "Translate to", true, &lang_refs)?;
+
+            // Spoken language: whisper codes, "auto" detects it per caption.
+            const SOURCES: [(&str, &str); 14] = [
+                ("auto", "Auto-detect"),
+                ("en", "English"),
+                ("es", "Spanish"),
+                ("hi", "Hindi"),
+                ("fr", "French"),
+                ("de", "German"),
+                ("it", "Italian"),
+                ("pt", "Portuguese"),
+                ("ja", "Japanese"),
+                ("ko", "Korean"),
+                ("zh", "Chinese"),
+                ("ar", "Arabic"),
+                ("ru", "Russian"),
+                ("tr", "Turkish"),
+            ];
+            let src_file = std::env::var("SUBTEXT_SRC_FILE").ok();
+            let current_src = src_file
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| "auto".into());
+            let srcs = SOURCES.map(|(code, label)| {
+                CheckMenuItem::with_id(
+                    app,
+                    format!("src-{code}"),
+                    label,
+                    true,
+                    code == current_src,
+                    None::<&str>,
+                )
+            });
+            let srcs = srcs.into_iter().collect::<Result<Vec<_>, _>>()?;
+            let src_refs: Vec<&dyn tauri::menu::IsMenuItem<_>> =
+                srcs.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>).collect();
+            let src_menu = Submenu::with_items(app, "Spoken language", true, &src_refs)?;
+            let srcs_c = srcs.clone();
+            let quit = PredefinedMenuItem::quit(app, Some("Quit Subtext"))?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &status_item,
+                    &toggle,
+                    &PredefinedMenuItem::separator(app)?,
+                    &lang_menu,
+                    &src_menu,
+                    &original,
+                    &speak,
+                    &size_menu,
+                    &quit,
+                ],
+            )?;
+            let langs_c = langs.clone();
+
+            let (original_c, sizes_c, ctl_c, engine_c) = (original.clone(), sizes.clone(), ctl.clone(), engine.clone());
+            let speak_c = speak.clone();
+            let mut tray =
+                TrayIconBuilder::new()
+                    .menu(&menu)
+                    .tooltip("Subtext")
+                    .on_menu_event(move |_app, ev| match ev.id().as_ref() {
+                        "toggle" => {
+                            if engine_c.is_active() {
+                                engine_c.stop();
+                            } else {
+                                engine_c.start();
+                            }
+                        }
+                        "speak" => {
+                            let on = speak_c.is_checked().unwrap_or(false);
+                            let _ = std::fs::write(&speak_file, if on { "on" } else { "off" });
+                        }
+                        "original" => {
+                            let on = original_c.is_checked().unwrap_or(false);
+                            ctl_c.set_show_original(on);
+                        }
+                        id if id.starts_with("lang-") => {
+                            for item in &langs_c {
+                                let _ = item.set_checked(item.id().as_ref() == id);
+                            }
+                            if let Some(p) = &lang_file {
+                                let _ = std::fs::write(p, &id[5..]);
+                            }
+                        }
+                        id if id.starts_with("src-") => {
+                            for item in &srcs_c {
+                                let _ = item.set_checked(item.id().as_ref() == id);
+                            }
+                            if let Some(p) = &src_file {
+                                let _ = std::fs::write(p, &id[4..]);
+                            }
+                        }
+                        id if id.starts_with("size-") => {
+                            let key = &id[5..];
+                            for item in &sizes_c {
+                                let _ = item.set_checked(item.id().as_ref() == id);
+                            }
+                            ctl_c.set_size(key);
+                        }
+                        _ => {}
+                    });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.build(app)?;
+
+            ctl.start();
+            engine.start();
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Subtext")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(engine) = app.try_state::<Engine>() {
+                    engine.stop();
+                }
+            }
+        });
+}
+
+/// 70% of the primary monitor's width, anchored bottom-center.
+fn place_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = window.primary_monitor()?.or(window.current_monitor()?) else {
+        return Ok(());
+    };
+    let scale = monitor.scale_factor();
+    let size = monitor.size().to_logical::<f64>(scale);
+    let pos = monitor.position().to_logical::<f64>(scale);
+    let width = (size.width * 0.7).round();
+    window.set_size(LogicalSize::new(width, WINDOW_HEIGHT))?;
+    window.set_position(LogicalPosition::new(
+        pos.x + (size.width - width) / 2.0,
+        pos.y + size.height - WINDOW_HEIGHT - BOTTOM_MARGIN,
+    ))?;
+    Ok(())
+}

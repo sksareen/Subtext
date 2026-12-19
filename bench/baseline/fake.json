@@ -1,0 +1,199 @@
+{
+  "created_at": "2026-12-16T21:31:37Z",
+  "git_sha": "9a1e8a5",
+  "backend": "fake",
+  "manifest": "bench/golden/manifest.jsonl",
+  "clips": 8,
+  "metrics": {
+    "cer": 0.0,
+    "chrf": 100.0,
+    "flicker": 48.78048780487805,
+    "halluc_count": 0.0,
+    "halluc_per_h": 0.0,
+    "lat_max": 1.242864921,
+    "lat_p50": 0.871433276,
+    "lat_p95": 1.217149637,
+    "rtf": 0.0002011231359649123,
+    "rtf_capture": 0.000012656030701754389,
+    "rtf_gate": 0.00015974886695906433,
+    "rtf_show": 9.264254385964914e-7,
+    "rtf_stabilize": 3.7620614035087723e-6,
+    "rtf_transcribe": 3.938706140350877e-6,
+    "rtf_translate": 1.2741593567251466e-6,
+    "tr_lat_max": 1.242871432,
+    "tr_lat_p50": 0.670007275,
+    "tr_lat_p95": 1.242871432,
+    "wer": 0.0,
+    "wer_accent_worst": 0.0,
+    "wer_lang_worst": 0.0
+  },
+  "groups": {
+    "accent": {
+      "au": {
+        "clips": 1,
+        "ref_units": 2,
+        "errors": 0,
+        "error_rate": 0.0
+      },
+      "in": {
+        "clips": 1,
+        "ref_units": 14,
+        "errors": 0,
+        "error_rate": 0.0
+      },
+      "mandarin": {
+        "clips": 1,
+        "ref_units": 4,
+        "errors": 0,
+        "error_rate": 0.0
+      },
+      "uk": {
+        "clips": 2,
+        "ref_units": 7,
+        "errors": 0,
+        "error_rate": 0.0
+      },
+      "us": {
+        "clips": 3,
+        "ref_units": 7,
+        "errors": 0,
+        "error_rate": 0.0
+      }
+    },
+    "lang": {
+      "en": {
+        "clips": 7,
+        "ref_units": 30,
+        "errors": 0,
+        "error_rate": 0.0
+      },
+      "zh": {
+        "clips": 1,
+        "ref_units": 4,
+        "errors": 0,
+        "error_rate": 0.0
+      }
+    }
+  },
+  "per_clip": [
+    {
+      "id": "g01-hello-world",
+      "lang": "en",
+      "accent": "us",
+      "unit": "word",
+      "ref_units": 2,
+      "subs": 0,
+      "dels": 0,
+      "ins": 0,
+      "error_rate": 0.0,
+      "lat_p95": 0.620002285,
+      "flicker": 100.0,
+      "halluc_count": 0,
+      "chrf": 100.0,
+      "rtf": 0.00018955046728971961
+    },
+    {
+      "id": "g02-greeting",
+      "lang": "en",
+      "accent": "uk",
+      "unit": "word",
+      "ref_units": 7,
+      "subs": 0,
+      "dels": 0,
+      "ins": 0,
+      "error_rate": 0.0,
+      "lat_p95": 1.242864921,
+      "flicker": 45.45454545454545,
+      "halluc_count": 0,
+      "chrf": 100.0,
+      "rtf": 0.00021346380952380953
+    },
+    {
+      "id": "g03-long",
+      "lang": "en",
+      "accent": "in",
+      "unit": "word",
+      "ref_units": 14,
+      "subs": 0,
+      "dels": 0,
+      "ins": 0,
+      "error_rate": 0.0,
+      "lat_p95": 1.217149637,
+      "flicker": 40.0,
+      "halluc_count": 0,
+      "rtf": 0.00020275217391304347
+    },
+    {
+      "id": "g04-no-lead",
+      "lang": "en",
+      "accent": "au",
+      "unit": "word",
+      "ref_units": 2,
+      "subs": 0,
+      "dels": 0,
+      "ins": 0,
+      "error_rate": 0.0,
+      "lat_p95": 0.670002031,
+      "flicker": 66.66666666666667,
+      "halluc_count": 0,
+      "chrf": 100.0,
+      "rtf": 0.00020606129032258065
+    },
+    {
+      "id": "g05-two-utterances",
+      "lang": "en",
+      "accent": "us",
+      "unit": "word",
+      "ref_units": 5,
+      "subs": 0,
+      "dels": 0,
+      "ins": 0,
+      "error_rate": 0.0,
+      "lat_p95": 0.95333571,
+      "flicker": 60.0,
+      "halluc_count": 0,
+      "rtf": 0.00020646741293532341
+    },
+    {
+      "id": "g06-silence",
+      "lang": "en",
+      "accent": "us",
+      "unit": "word",
+      "ref_units": 0,
+      "subs": 0,
+      "dels": 0,
+      "ins": 0,
+      "error_rate": 0.0,
+      "halluc_count": 0,
+      "rtf": 0.00016695
+    },
+    {
+      "id": "g07-music",
+      "lang": "en",
+      "accent": "uk",
+      "unit": "word",
+      "ref_units": 0,
+      "subs": 0,
+      "dels": 0,
+      "ins": 0,
+      "error_rate": 0.0,
+      "halluc_count": 0,
+      "rtf": 0.0002126294
+    },
+    {
+      "id": "g08-zh",
+      "lang": "zh",
+      "accent": "mandarin",
+      "unit": "char",
+      "ref_units": 4,
+      "subs": 0,
+      "dels": 0,
+      "ins": 0,
+      "error_rate": 0.0,
+      "lat_p95": 0.300002344,
+      "flicker": 100.0,
+      "halluc_count": 0,
+      "rtf": 0.0001944833333333333
+    }
+  ]
+}

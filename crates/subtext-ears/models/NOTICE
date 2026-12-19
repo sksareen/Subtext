@@ -1,0 +1,2 @@
+silero_vad.onnx is the Silero VAD v6 model (silero-vad 6.3 wheel, silero_vad/data/silero_vad.onnx),
+Copyright (c) 2020-present Silero Team, MIT licence: https://github.com/snakers4/silero-vad
