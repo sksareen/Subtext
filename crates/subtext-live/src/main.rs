@@ -156,6 +156,11 @@ struct Feed {
 impl Feed {
     fn open(path: &Path, tag: Option<String>) -> Result<Self> {
         let f = OpenOptions::new().create(true).append(true).open(path)?;
+        // The feed is a live tail, not a log: keep days of captions from filling the disk. The
+        // caption window notices the shrink and reads on from the start.
+        if f.metadata().map(|m| m.len() > 20 << 20).unwrap_or(false) {
+            f.set_len(0)?;
+        }
         Ok(Self {
             inner: Mutex::new((f, HashSet::new(), HashMap::new())),
             tag,
@@ -675,6 +680,13 @@ fn home_dir() -> PathBuf {
 }
 
 fn main() -> Result<()> {
+    // A panic on any worker thread (translation, language check, voice) would leave the engine
+    // half alive. Exit instead: the app restarts the engine.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        std::process::exit(101);
+    }));
     let args = parse_args()?;
     let tune = Tuning::from_env();
     let home = home_dir();

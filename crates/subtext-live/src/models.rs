@@ -256,21 +256,47 @@ impl Nllb {
 /// Hy-MT2 1.8B in its own process (`subtext-hymt`, next to this binary). llama.cpp and the
 /// ONNX Runtime inside sherpa-onnx both carry C++ standard-library template code, and linked into one
 /// binary they corrupt each other's heap, so they never share an address space.
+/// Hy-MT2 runs in the `subtext-hymt` helper process (llama.cpp and sherpa's ONNX Runtime crash in
+/// one process). If the helper dies, the next translation starts a fresh one, so one crash costs one
+/// caption, not the rest of the session.
 pub struct HyMt {
-    io: Mutex<(std::process::ChildStdin, std::io::BufReader<std::process::ChildStdout>)>,
-    _child: std::process::Child,
+    gguf: PathBuf,
+    threads: usize,
+    proc: Mutex<Option<HyProc>>,
+}
+
+struct HyProc {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Drop for HyProc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl HyMt {
     pub fn load(models: &Path, threads: usize) -> Result<Self> {
-        use std::process::{Command, Stdio};
         let gguf = models.join(HYMT_FILE);
         if !gguf.exists() {
             bail!("missing {} (run demo/live/setup.sh)", gguf.display());
         }
+        let proc = Self::spawn(&gguf, threads)?;
+        Ok(Self {
+            gguf,
+            threads,
+            proc: Mutex::new(Some(proc)),
+        })
+    }
+
+    fn spawn(gguf: &Path, threads: usize) -> Result<HyProc> {
+        use std::process::{Command, Stdio};
         let exe = std::env::current_exe()?.with_file_name("subtext-hymt");
         let mut child = Command::new(&exe)
-            .arg(&gguf)
+            .arg(gguf)
             .arg(threads.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -281,25 +307,46 @@ impl HyMt {
         let mut ready = String::new();
         std::io::BufRead::read_line(&mut stdout, &mut ready)?;
         if ready.trim() != "ready" {
+            let _ = child.kill();
             bail!("subtext-hymt failed to start");
         }
-        Ok(Self {
-            io: Mutex::new((stdin, stdout)),
-            _child: child,
-        })
+        Ok(HyProc { child, stdin, stdout })
+    }
+
+    fn ask(p: &mut HyProc, text: &str, target_name: &str) -> Result<serde_json::Value> {
+        use std::io::{BufRead, Write};
+        let req = serde_json::json!({"text": text, "target": target_name});
+        writeln!(p.stdin, "{req}")?;
+        p.stdin.flush()?;
+        let mut line = String::new();
+        if p.stdout.read_line(&mut line)? == 0 {
+            bail!("subtext-hymt exited");
+        }
+        Ok(serde_json::from_str(&line)?)
     }
 
     pub fn translate(&self, text: &str, target_name: &str) -> Result<String> {
-        use std::io::{BufRead, Write};
-        let mut g = self.io.lock().unwrap();
-        let req = serde_json::json!({"text": text, "target": target_name});
-        writeln!(g.0, "{req}")?;
-        g.0.flush()?;
-        let mut line = String::new();
-        if g.1.read_line(&mut line)? == 0 {
-            bail!("subtext-hymt exited");
+        let mut g = self.proc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reply = None;
+        for attempt in 0..2 {
+            if g.is_none() {
+                *g = Some(Self::spawn(&self.gguf, self.threads)?);
+            }
+            match Self::ask(g.as_mut().unwrap(), text, target_name) {
+                Ok(v) => {
+                    reply = Some(v);
+                    break;
+                }
+                Err(e) => {
+                    *g = None; // drop kills the helper; the next try starts a fresh one
+                    if attempt == 1 {
+                        return Err(e);
+                    }
+                    eprintln!("subtext-hymt failed ({e}); restarting it");
+                }
+            }
         }
-        let v: serde_json::Value = serde_json::from_str(&line)?;
+        let v = reply.expect("loop returns or sets a reply");
         match v.get("out").and_then(|o| o.as_str()) {
             Some(o) => Ok(o.to_string()),
             None => bail!(

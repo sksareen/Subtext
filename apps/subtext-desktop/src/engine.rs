@@ -117,6 +117,8 @@ struct Inner {
     child: Option<Child>,
     /// Bumped on every start/stop so stale worker threads give up.
     generation: u64,
+    /// When the engine last restarted itself after dying.
+    restarts: Vec<std::time::Instant>,
 }
 
 #[derive(Clone)]
@@ -139,6 +141,7 @@ impl Engine {
                 status: Status::Stopped,
                 child: None,
                 generation: 0,
+                restarts: Vec::new(),
             })),
             paths: Arc::new(paths),
             on_status: Arc::new(on_status),
@@ -257,6 +260,19 @@ impl Engine {
                 Ok(None) => {}
                 Ok(Some(st)) => {
                     g.child = None;
+                    // It died on its own (audio device change, a crash): start it again, up to
+                    // three times a minute, before showing an error.
+                    let now = std::time::Instant::now();
+                    g.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+                    if g.restarts.len() < 3 {
+                        g.restarts.push(now);
+                        drop(g);
+                        self.set(gen, Status::Downloading(format!("Restarting ({st})")));
+                        thread::sleep(Duration::from_secs(1));
+                        let me = self.clone();
+                        thread::spawn(move || me.run(gen));
+                        return;
+                    }
                     drop(g);
                     let tail = log_tail(&self.paths.home.join(self.spec.log));
                     let msg = match tail {

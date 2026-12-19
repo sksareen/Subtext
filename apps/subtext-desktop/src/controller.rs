@@ -166,7 +166,14 @@ fn run_feed(app: AppHandle, shared: Arc<Shared>, generation: u64, path: String) 
     while shared.generation.load(Ordering::SeqCst) == generation {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => thread::sleep(Duration::from_millis(50)),
+            Ok(0) | Err(_) => {
+                // The engine empties a feed that grew too big: start over from the top.
+                let len = reader.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+                if reader.stream_position().map(|p| p > len).unwrap_or(false) {
+                    let _ = reader.seek(SeekFrom::Start(0));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
             Ok(_) => {
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
                     continue;
