@@ -802,7 +802,7 @@ mod tests {
     fn voices() {
         assert!(can_speak("eng_Latn"));
         assert!(can_speak("zho_Hans"));
-        assert_eq!(can_speak("kor_Hang"), cfg!(target_os = "macos"));
+        assert_eq!(can_speak("kor_Hang"), cfg!(any(target_os = "macos", target_os = "windows")));
         assert_eq!(kokoro_voice("zho_Hans"), Some(("zh", 47)));
     }
 
