@@ -1,0 +1,6 @@
+# sherpa-onnx ships its Windows static libraries built with the static C runtime (/MT). Build
+# everything else (Rust, cc, cmake: CTranslate2, llama.cpp) the same way, or MSVC refuses to link.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
