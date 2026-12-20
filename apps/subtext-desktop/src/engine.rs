@@ -360,7 +360,12 @@ mod tests {
         let live = dir.join("subtext-live");
         fs::write(&live, b"").unwrap();
         assert!(!sibling_ok(&live));
-        fs::write(dir.join("subtext-hymt"), b"").unwrap();
+        let hymt = if cfg!(windows) {
+            "subtext-hymt.exe"
+        } else {
+            "subtext-hymt"
+        };
+        fs::write(dir.join(hymt), b"").unwrap();
         assert!(sibling_ok(&live));
         let _ = fs::remove_dir_all(&dir);
     }
