@@ -44,8 +44,16 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # subtext-whisper (bake-off only, not shipped) builds whisper.cpp with the dynamic C runtime,
+      # which cannot link next to sherpa-onnx's static one on Windows.
       - name: Test
-        run: cargo test --workspace
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cargo test --workspace --exclude subtext-whisper
+          else
+            cargo test --workspace
+          fi
 
   bench-gate:
     name: bench gate (quick, fake backend)
