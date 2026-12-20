@@ -53,7 +53,8 @@ fn main() {
                     std::env::set_var(key, paths.home.join(file));
                 }
             }
-            for (file, default) in [("target_lang", "spa_Latn"), ("source_lang", "auto")] {
+            let default_target = default_target();
+            for (file, default) in [("target_lang", default_target), ("source_lang", "auto")] {
                 let p = paths.home.join(file);
                 if std::fs::read_to_string(&p).map(|s| s.trim().is_empty()).unwrap_or(true) {
                     let _ = std::fs::write(&p, default);
@@ -583,4 +584,77 @@ fn place_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         pos.y + size.height - WINDOW_HEIGHT - BOTTOM_MARGIN,
     ))?;
     Ok(())
+}
+
+/// First run translates into the language the Mac is set to (English if it is not one of ours).
+fn default_target() -> &'static str {
+    #[cfg(target_os = "macos")]
+    let preferred = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .and_then(|s| {
+            s.split('"')
+                .nth(1)
+                .map(str::to_string)
+                .or_else(|| s.lines().nth(1).map(|l| l.trim().trim_end_matches(',').to_string()))
+        });
+    #[cfg(not(target_os = "macos"))]
+    let preferred: Option<String> = None;
+    let tag = preferred.or_else(|| std::env::var("LANG").ok()).unwrap_or_default();
+    target_for_locale(&tag)
+}
+
+/// "en-US", "zh-Hans-CN", "pt_BR.UTF-8" -> an NLLB target code.
+fn target_for_locale(tag: &str) -> &'static str {
+    let lang = tag.split(['-', '_', '.']).next().unwrap_or("").to_ascii_lowercase();
+    match lang.as_str() {
+        "es" => "spa_Latn",
+        "fr" => "fra_Latn",
+        "de" => "deu_Latn",
+        "pt" => "por_Latn",
+        "it" => "ita_Latn",
+        "hi" => "hin_Deva",
+        "zh" => "zho_Hans",
+        "ja" => "jpn_Jpan",
+        "ko" => "kor_Hang",
+        "ar" => "arb_Arab",
+        "ru" => "rus_Cyrl",
+        "tr" => "tur_Latn",
+        "bn" => "ben_Beng",
+        "km" => "khm_Khmr",
+        "my" => "mya_Mymr",
+        "cs" => "ces_Latn",
+        "nl" => "nld_Latn",
+        "fil" | "tl" => "tgl_Latn",
+        "gu" => "guj_Gujr",
+        "he" | "iw" => "heb_Hebr",
+        "id" => "ind_Latn",
+        "ms" => "zsm_Latn",
+        "mr" => "mar_Deva",
+        "fa" => "pes_Arab",
+        "pl" => "pol_Latn",
+        "ta" => "tam_Taml",
+        "te" => "tel_Telu",
+        "th" => "tha_Thai",
+        "uk" => "ukr_Cyrl",
+        "ur" => "urd_Arab",
+        "vi" => "vie_Latn",
+        _ => "eng_Latn",
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::target_for_locale;
+
+    #[test]
+    fn locales() {
+        assert_eq!(target_for_locale("en-US"), "eng_Latn");
+        assert_eq!(target_for_locale("zh-Hans-CN"), "zho_Hans");
+        assert_eq!(target_for_locale("pt_BR.UTF-8"), "por_Latn");
+        assert_eq!(target_for_locale(""), "eng_Latn");
+        assert_eq!(target_for_locale("C"), "eng_Latn");
+    }
 }
