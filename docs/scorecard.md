@@ -26,7 +26,7 @@ on platforms (Mac only).
 | Two-way conversation | ✅ conversation mode (your mic, spoken for them) | ➖ one direction per session | ✅ | ✅ | ❌ | ❌ |
 | Price and limits | ✅ free, no caps | Meet: paid plans, 90 min a meeting on Pro; API sessions end at 60 min | free on Pixel 9+ | free on iPhone 15 Pro+ and recent AirPods | free on Copilot+ PCs | free |
 | Open source | ✅ MIT or Apache-2.0 | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Platforms | ➖ macOS 14.4+, Apple silicon | ✅ Android, iOS, web, Meet | Pixel only | Apple only | Windows only | ✅ every desktop |
+| Platforms | ➖ macOS 14.4+, Apple silicon; Windows builds and passes tests in CI, untested on hardware | ✅ Android, iOS, web, Meet | Pixel only | Apple only | Windows only | ✅ every desktop |
 
 Open-source tools that caption system audio (LiveCaptions-Translator, WhisperLive, Buzz) are close cousins:
 LiveCaptions-Translator rides on Windows Live Captions and sends text to a translation service of your
@@ -61,7 +61,7 @@ choice, WhisperLive and Buzz focus on microphone and file input. None of them pu
   same person usually score above 0.6, so across languages the clone is only a hint of the speaker. On a 4-core
   cloud CPU it synthesizes at 0.6 to 1.1x real time; not yet measured on a Mac. Other target languages use the
   macOS voices.
-- **Platforms.** Windows capture (WASAPI loopback) exists in the code but is untested; Linux is not started.
+- **Platforms.** Windows (WASAPI loopback capture, SAPI voices) builds and passes the test suite in CI, but has not run on real hardware and has no release yet; Linux is not started.
 
 ## Sources
 
