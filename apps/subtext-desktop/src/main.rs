@@ -68,7 +68,9 @@ fn main() {
             let status_item = MenuItem::with_id(app, "status", "Stopped", false, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Start captions", true, None::<&str>)?;
             let (status_c, toggle_s) = (status_item.clone(), toggle.clone());
+            let ctl_s = ctl.clone();
             let engine = Engine::new(paths, move |st| {
+                ctl_s.engine_status(st);
                 let _ = status_c.set_text(st.label());
                 let _ = toggle_s.set_text(match st {
                     Status::Stopped | Status::Error(_) => "Start captions",
@@ -96,7 +98,9 @@ fn main() {
                 },
             );
             app.manage(MicEngine(mic.clone()));
-            let original = CheckMenuItem::with_id(app, "original", "Show original", true, false, None::<&str>)?;
+            let showing_original = std::env::var_os("SUBTEXT_SHOW_ORIGINAL").is_some();
+            let original =
+                CheckMenuItem::with_id(app, "original", "Show original", true, showing_original, None::<&str>)?;
             // Read translations aloud with an on-device voice; the engine re-reads this file per caption.
             let speaking = std::fs::read_to_string(&speak_file)
                 .map(|s| s.trim() == "on")

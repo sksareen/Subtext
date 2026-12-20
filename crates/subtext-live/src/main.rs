@@ -170,6 +170,17 @@ impl Feed {
     }
 
     /// `translation: None` keeps the last translation shown for this caption.
+    /// A state the caption window explains until captions arrive: "ready", "silent" or "hearing".
+    fn status(&self, status: &str) {
+        if self.tag.is_some() {
+            return; // the conversation-mode microphone engine leaves the explaining to the main one
+        }
+        let mut g = self.inner.lock().unwrap();
+        let _ =
+            g.0.write_all(format!("{}\n", serde_json::json!({ "status": status })).as_bytes());
+        let _ = g.0.flush();
+    }
+
     fn write(&self, sh: &Shared, original: &str, translation: Option<String>, is_final: bool) {
         let mut g = self.inner.lock().unwrap();
         let (file, finals, last) = &mut *g;
@@ -789,6 +800,7 @@ fn main() -> Result<()> {
         "models ready in {} ms; translator says: {warm}",
         t0.elapsed().as_millis()
     ));
+    ctx.feed.status("ready");
 
     let mt = Arc::new(Mt {
         q: Mutex::default(),
@@ -833,6 +845,7 @@ fn main() -> Result<()> {
     let mut draft_cost = 0.0f32; // smoothed seconds per draft decode
     let mut loud = false;
     let mut last_quiet_log: Option<Instant> = None;
+    let listening_since = Instant::now();
 
     while !stop.load(Ordering::SeqCst) {
         let Some(samples) = audio.take(Duration::from_millis(50)) else {
@@ -855,10 +868,18 @@ fn main() -> Result<()> {
         let now_idx = e.end();
 
         let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        loud |= peak > 0.01;
-        if !loud && last_quiet_log.map_or(true, |t| t.elapsed() > Duration::from_secs(15)) {
+        if !loud && peak > 0.01 {
+            loud = true;
+            ctx.feed.status("hearing");
+        }
+        // Silence right after starting is normal; say something only once it lasts.
+        if !loud
+            && listening_since.elapsed() > Duration::from_secs(5)
+            && last_quiet_log.map_or(true, |t| t.elapsed() > Duration::from_secs(15))
+        {
             last_quiet_log = Some(Instant::now());
             log("silent audio. If it never changes, allow System Audio Recording for this app in System Settings › Privacy & Security.");
+            ctx.feed.status("silent");
         }
 
         // Feed the VAD 50 ms at a time so "speech already resumed" below means the pause really was
