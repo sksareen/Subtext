@@ -42,7 +42,7 @@ Download the `.dmg` from [GitHub Releases](https://github.com/sksareen/subtext/r
 From source, you need macOS 14.4 or later, Apple Silicon, and Rust:
 
 ```sh
-demo/live/setup.sh   # once: downloads models (about 2 GB) and builds release binaries
+demo/live/setup.sh   # once: downloads models (about 2.7 GB) and builds release binaries
 demo/live/run.sh     # run from Terminal.app; Ctrl+C stops it
 demo/live/run.sh --speak   # same, and read each translation aloud
 ```
