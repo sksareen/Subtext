@@ -38,6 +38,11 @@ jobs:
         shell: bash
         run: rm -rf target/sherpa-onnx-prebuilt
 
+      # llama-cpp-sys-2 does not rebuild when LLAMA_STATIC_CRT changes; a cached /MD build won't link.
+      - name: Rebuild llama.cpp on Windows
+        if: runner.os == 'Windows'
+        run: cargo clean -p llama-cpp-sys-2
+
       - name: Format check
         run: cargo fmt --all --check
 
