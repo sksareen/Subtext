@@ -111,6 +111,9 @@ struct UttState {
     final_engine: Option<Engine>,
     onset: Option<Instant>,
     end_wall: Option<Instant>,
+    /// The language check (Qwen3-ASR) heard no words at all: Parakeet's text is a guess at a
+    /// breath or a noise ("Yeah."), so the caption is dropped.
+    noise: bool,
 }
 
 struct Shared {
@@ -377,6 +380,11 @@ impl Mt {
                     }
                 }
             }
+            if is_final && sh.st.lock().unwrap().noise {
+                log(format!("dropped {text:?}: the language check heard no words in it"));
+                ctx.feed.write(&sh, "", Some(String::new()), true);
+                continue;
+            }
             let tgt = ctx.target();
             let (lang, newest) = {
                 let st = sh.st.lock().unwrap();
@@ -445,7 +453,13 @@ fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
     for (sh, samples) in jobs {
         let found = match (&ctx.lid, &ctx.qwen) {
             (Some(l), _) => l.detect(&samples),
-            (None, Some(q)) => Some(q.transcribe(&samples).1).filter(|l| !l.is_empty()),
+            (None, Some(q)) => {
+                let (text, lang) = q.transcribe(&samples);
+                if text.is_empty() {
+                    sh.st.lock().unwrap().noise = true;
+                }
+                Some(lang).filter(|l| !l.is_empty())
+            }
             _ => None,
         };
         let found_any = found.is_some();
