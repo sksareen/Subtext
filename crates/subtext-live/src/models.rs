@@ -177,11 +177,14 @@ impl Qwen3Asr {
                 if std::env::var_os("SUBTEXT_DEBUG").is_some() {
                     eprintln!("qwen3: lang={:?} text={:?}", r.lang, r.text);
                 }
+                // The model sometimes echoes its own prompt ("…language Japanese<asr_text>ネクスト…"):
+                // the transcript is what follows the last tag.
+                let text = r.text.rsplit("<asr_text>").next().unwrap_or_default();
                 let mut lang = crate::langs::code_from_name(&r.lang);
                 if lang.is_empty() {
-                    lang = crate::langs::lang_from_text(&r.text).unwrap_or_default().to_string();
+                    lang = crate::langs::lang_from_text(text).unwrap_or_default().to_string();
                 }
-                (clean(&r.text), lang)
+                (clean(text), lang)
             }
             None => (String::new(), String::new()),
         }

@@ -78,7 +78,7 @@ impl Tuning {
             hold_back_s: 1.0,
             ctx_s: 0.6,
             lid_at_s: 1.5,
-            qwen_first_s: env_f32("QWEN_FIRST_S", 0.8),
+            qwen_first_s: env_f32("QWEN_FIRST_S", 0.5),
             pad_s: 0.15,
             threads: env_f32("ASR_THREADS", 4.0).max(1.0) as usize,
             mt_threads: env_f32("MT_THREADS", env_f32("ASR_THREADS", 4.0)).max(1.0) as usize,
@@ -672,7 +672,22 @@ impl Loop<'_> {
             return String::new();
         };
         let (text, lang) = w.transcribe(self.clip(u.start, end));
-        if self.ctx.source() == "auto" && !lang.is_empty() {
+        // On a short gap or a breath Qwen3-ASR invents a few Chinese words ("技术了。" over Hindi,
+        // with Hindi set by hand too). A short line in another script than the known language is
+        // dropped; a real switch brings longer lines, which still count.
+        let source = self.ctx.source();
+        let known = match source.as_str() {
+            "auto" => self.ctx.settled(),
+            "omni" => None,
+            s => Some(s.to_string()),
+        };
+        if invented_line(&text, known.as_deref()) {
+            if std::env::var_os("SUBTEXT_DEBUG").is_some() {
+                log(format!("ignored {text:?}: short line in the wrong script"));
+            }
+            return String::new();
+        }
+        if source == "auto" && !lang.is_empty() {
             // Drafts follow the current language; each final casts one vote.
             let lang = if is_final {
                 self.ctx.vote(&lang)
@@ -715,6 +730,11 @@ impl Loop<'_> {
             }
         }
     }
+}
+
+/// A short line in a script the known spoken language doesn't use: Qwen3-ASR inventing words.
+fn invented_line(text: &str, lang: Option<&str>) -> bool {
+    text.chars().filter(|c| c.is_alphanumeric()).count() < 10 && wrong_script(text, lang)
 }
 
 /// True when `text` is written in a script that `lang` does not use (Han under Hindi, say).
@@ -1077,6 +1097,10 @@ fn main() -> Result<()> {
                 } else {
                     t.decode_s
                 }
+            } else if qwen {
+                // Qwen3-ASR re-decodes the whole caption, and on a Mac it can't keep up with drafts
+                // every 2x their cost (4 s behind on Hindi): leave the CPU to the final and translation.
+                t.decode_s.max(3.0 * draft_cost)
             } else {
                 t.decode_s.max(2.0 * draft_cost)
             };
@@ -1177,6 +1201,16 @@ mod tests {
         assert!(!wrong_script("日本", Some("ja")));
         assert!(!wrong_script("hello", Some("hi")));
         assert!(!wrong_script("过去。", None));
+    }
+
+    #[test]
+    fn invented_lines() {
+        use super::invented_line;
+        assert!(invented_line("技术了。", Some("hi")));
+        assert!(invented_line("技术呢，就来嗯。", Some("en")));
+        assert!(!invented_line("技术了。", None));
+        assert!(!invented_line("技术了。", Some("zh")));
+        assert!(!invented_line("我们今天要讨论的是一个非常重要的技术问题。", Some("en")));
     }
 
     use super::pct;
