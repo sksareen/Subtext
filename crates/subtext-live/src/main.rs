@@ -61,6 +61,8 @@ struct Tuning {
     hold_back_s: f32,
     ctx_s: f32,
     lid_at_s: f32,
+    /// Speech Qwen3-ASR hears before its first draft of a caption (less invents words).
+    qwen_first_s: f32,
     pad_s: f32,
     threads: usize,
     mt_threads: usize,
@@ -76,6 +78,7 @@ impl Tuning {
             hold_back_s: 1.0,
             ctx_s: 0.6,
             lid_at_s: 1.5,
+            qwen_first_s: env_f32("QWEN_FIRST_S", 0.8),
             pad_s: 0.15,
             threads: env_f32("ASR_THREADS", 4.0).max(1.0) as usize,
             mt_threads: env_f32("MT_THREADS", env_f32("ASR_THREADS", 4.0)).max(1.0) as usize,
@@ -634,6 +637,18 @@ impl Loop<'_> {
     }
 }
 
+/// True when `text` is written in a script that `lang` does not use (Han under Hindi, say).
+fn wrong_script(text: &str, lang: Option<&str>) -> bool {
+    let (Some(lang), Some(seen)) = (lang, langs::lang_from_script(text)) else {
+        return false;
+    };
+    let same = seen == lang
+        || (lang == "ja" && seen == "zh") // kanji-only Japanese
+        || (seen == "hi" && matches!(lang, "mr" | "ne"))
+        || (seen == "ar" && matches!(lang, "fa" | "ur"));
+    !same
+}
+
 struct Args {
     input: Input,
     report: Option<PathBuf>,
@@ -977,7 +992,7 @@ fn main() -> Result<()> {
             let qwen = u.sh.engine() == Engine::Qwen;
             let every = if u.text.is_empty() {
                 if qwen {
-                    1.4f32.max(t.decode_s)
+                    t.qwen_first_s.max(t.decode_s)
                 } else {
                     t.decode_s
                 }
@@ -998,7 +1013,11 @@ fn main() -> Result<()> {
                         text
                     ));
                 }
-                if !text.is_empty() && text != u.text {
+                // From under a second of audio Qwen3-ASR sometimes invents a word in another script
+                // ("过去。" over Hindi): a first draft in the wrong script waits for more audio.
+                let expected = u.sh.st.lock().unwrap().lang.clone().or_else(|| u.guess.clone());
+                let invented = qwen && u.text.is_empty() && wrong_script(&text, expected.as_deref());
+                if !text.is_empty() && text != u.text && !invented {
                     u.text = text.clone();
                     u.sh.st.lock().unwrap().text = text.clone();
                     ctx.feed.write(&u.sh, &text, None, false); // source words now, translation catches up
@@ -1069,6 +1088,16 @@ fn bench_mt(models: &Path, path: &Path, tgt: &str, threads: usize) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wrong_script_drafts() {
+        use super::wrong_script;
+        assert!(wrong_script("过去。", Some("hi")));
+        assert!(!wrong_script("नमस्ते", Some("hi")));
+        assert!(!wrong_script("日本", Some("ja")));
+        assert!(!wrong_script("hello", Some("hi")));
+        assert!(!wrong_script("过去。", None));
+    }
+
     use super::pct;
 
     #[test]
