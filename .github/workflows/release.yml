@@ -1,9 +1,13 @@
 name: Release
 
 # Push a tag like v0.1.0 to build Subtext.app and a .dmg and attach it to a GitHub Release.
+# Pull requests (and a manual run) build the same .dmg as a workflow artifact, so a tag never
+# finds out late that packaging broke.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -48,7 +52,15 @@ jobs:
         # subtext-live / subtext-hymt too. Until then the dmg is UNSIGNED: users must
         # right-click > Open (or run `xattr -dr com.apple.quarantine /Applications/Subtext.app`).
 
+      - name: Upload the .dmg as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Subtext-dmg
+          path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg

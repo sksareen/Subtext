@@ -37,7 +37,10 @@ Full scorecard, with Pixel, open-source tools, accuracy numbers, sources and whe
 
 ## Install
 
-Download the `.dmg` from [GitHub Releases](https://github.com/sksareen/subtext/releases). The one-download build is in progress and may not be published yet.
+1. Download `Subtext.dmg` from [GitHub Releases](https://github.com/sksareen/subtext/releases) and drag Subtext to Applications. Needs macOS 14.4 or later on Apple silicon.
+2. The build isn't notarized yet, so the first time, right-click Subtext in Applications and choose **Open** (or run `xattr -dr com.apple.quarantine /Applications/Subtext.app`).
+3. Click the menu bar icon and choose **Start captions**. The first start downloads about 1.7 GB of models, with progress in the caption window; captions start when that's done. Chinese, Japanese, Korean and Hindi need one more download (about 950 MB) that runs in the background.
+4. macOS asks to let Subtext record system audio. Allow it. If you said no, the caption window tells you where to turn it back on.
 
 From source, you need macOS 14.4 or later, Apple Silicon, and Rust:
 
