@@ -174,13 +174,42 @@ fn download(url: &str, dest: &Path, report: impl FnMut(u8)) -> Result<(), String
     Ok(())
 }
 
+/// Qwen3-ASR (about 950 MB) is only for Chinese, Japanese, Korean, Hindi and other languages
+/// Parakeet doesn't speak. On a first run it downloads after captions have started.
+pub const LATER: &str = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25";
+
+/// Parakeet's languages (ISO 639-1): with one of these, or auto-detect, Qwen3-ASR can wait.
+const PARAKEET: [&str; 25] = [
+    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro",
+    "sk", "sl", "es", "sv", "ru", "uk",
+];
+
+/// True when captions can start before Qwen3-ASR is downloaded.
+pub fn can_defer(source: &str) -> bool {
+    matches!(source, "auto" | "omni") || PARAKEET.contains(&source)
+}
+
+/// True while a model that downloads after captions start is still missing.
+pub fn later_missing(dir: &Path) -> bool {
+    missing(dir).iter().any(|m| m.rel == LATER)
+}
+
 /// Downloads every missing model. `status` gets human-readable progress lines.
 pub fn ensure(dir: &Path, status: &dyn Fn(String)) -> Result<(), String> {
+    ensure_where(dir, status, |_| true)
+}
+
+/// Downloads the missing models except the ones that can wait (`LATER`).
+pub fn ensure_now(dir: &Path, status: &dyn Fn(String)) -> Result<(), String> {
+    ensure_where(dir, status, |m| m.rel != LATER)
+}
+
+fn ensure_where(dir: &Path, status: &dyn Fn(String), want: impl Fn(&Model) -> bool) -> Result<(), String> {
     // One download at a time, even if the user stops and restarts mid-download.
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let todo = missing(dir);
+    let todo: Vec<Model> = missing(dir).into_iter().filter(|m| want(m)).collect();
     let n = todo.len();
     for (i, m) in todo.iter().enumerate() {
         let label = |pct: u8| format!("Downloading models {}/{} {pct}%", i + 1, n);
@@ -221,6 +250,15 @@ pub fn ensure(dir: &Path, status: &dyn Fn(String)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qwen_can_wait_for_european_or_auto() {
+        assert!(can_defer("auto"));
+        assert!(can_defer("es"));
+        assert!(!can_defer("ja"));
+        assert!(!can_defer("hi"));
+        assert!(catalog().iter().any(|m| m.rel == LATER));
+    }
 
     #[test]
     fn missing_detects_empty_and_present() {

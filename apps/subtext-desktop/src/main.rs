@@ -525,6 +525,15 @@ fn main() {
                             if let Some(p) = &src_file {
                                 let _ = std::fs::write(p, &id[4..]);
                             }
+                            if !models::can_defer(&id[4..])
+                                && models::later_missing(&models_dir)
+                                && engine_c.is_active()
+                            {
+                                // Pinned to a language that needs Qwen3-ASR before it finished downloading:
+                                // restart so the download happens now, with progress on screen.
+                                engine_c.stop();
+                                engine_c.start();
+                            }
                             if id == "src-omni" && !models::omni_model().is_present(&models_dir) {
                                 // First pick of "Other language": fetch Omnilingual ASR, then restart with it.
                                 let _ = std::fs::write(models_dir.join(models::WANT_OMNI), "");

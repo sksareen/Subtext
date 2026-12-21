@@ -194,7 +194,19 @@ impl Engine {
         let report = |s: String| {
             self.set(gen, Status::Downloading(s));
         };
-        if let Err(e) = models::ensure(&self.paths.models, &report) {
+        // First run: start captioning as soon as the European speech model and the translator are
+        // here, and fetch Qwen3-ASR (Asian languages, Hindi) in the background, unless the spoken
+        // language is pinned to one that needs it.
+        let source = fs::read_to_string(self.paths.home.join("source_lang"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "auto".into());
+        let defer = models::can_defer(&source) && models::later_missing(&self.paths.models);
+        let got = if defer {
+            models::ensure_now(&self.paths.models, &report)
+        } else {
+            models::ensure(&self.paths.models, &report)
+        };
+        if let Err(e) = got {
             self.set(gen, Status::Error(e));
             return;
         }
@@ -214,11 +226,29 @@ impl Engine {
                 g.status = Status::Listening;
                 drop(g);
                 (self.on_status)(&Status::Listening);
+                if defer {
+                    let me = self.clone();
+                    thread::spawn(move || me.fetch_later(gen));
+                }
                 self.watch(gen);
             }
             Err(e) => {
                 self.set(gen, Status::Error(e));
             }
+        }
+    }
+
+    /// Downloads the models captions didn't wait for, then restarts the engine so it uses them.
+    fn fetch_later(&self, gen: u64) {
+        let quiet = |_: String| {};
+        match models::ensure(&self.paths.models, &quiet) {
+            Ok(()) => {
+                if self.inner.lock().unwrap().generation == gen && self.is_active() {
+                    self.stop();
+                    self.start();
+                }
+            }
+            Err(e) => eprintln!("background model download failed ({e}); it will retry next start"),
         }
     }
 
