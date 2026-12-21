@@ -77,13 +77,24 @@ impl Parakeet {
 
     /// Words with their start times. Tokens that begin with a space start a new word.
     pub fn words(&self, samples: &[f32]) -> Vec<TimedWord> {
+        self.words_conf(samples).0
+    }
+
+    /// Like `words`, plus the mean token log-probability when there are at least 5 tokens.
+    /// Parakeet is sure of itself in its own 25 languages (English lines: median -0.10) and not in
+    /// others (Hindi: -0.61, Japanese: below -0.6).
+    pub fn words_conf(&self, samples: &[f32]) -> (Vec<TimedWord>, Option<f32>) {
         if samples.len() < SR / 10 {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let s = self.0.create_stream();
         s.accept_waveform(SR as i32, samples);
         self.0.decode(&s);
-        let Some(r) = s.get_result() else { return Vec::new() };
+        let Some(r) = s.get_result() else {
+            return (Vec::new(), None);
+        };
+        let conf =
+            (r.ys_log_probs.len() >= 5).then(|| r.ys_log_probs.iter().sum::<f32>() / r.ys_log_probs.len() as f32);
         let ts = r.timestamps.unwrap_or_default();
         let mut words: Vec<TimedWord> = Vec::new();
         for (i, tok) in r.tokens.iter().enumerate() {
@@ -94,7 +105,7 @@ impl Parakeet {
             }
         }
         words.retain(|w| !w.0.is_empty());
-        words
+        (words, conf)
     }
 }
 

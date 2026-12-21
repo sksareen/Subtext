@@ -86,6 +86,11 @@ impl Tuning {
     }
 }
 
+/// Parakeet's mean token log-probability above which a line is taken as one of its own languages.
+const PARAKEET_SURE: f32 = -0.3;
+/// Below this Parakeet is out of its depth (Hindi lines: median -0.61; its own languages: -0.10).
+const PARAKEET_LOST: f32 = -0.5;
+
 fn secs(s: f32) -> i64 {
     (s * SR as f32) as i64
 }
@@ -114,6 +119,8 @@ struct UttState {
     /// The language check (Qwen3-ASR) heard no words at all: Parakeet's text is a guess at a
     /// breath or a noise ("Yeah."), so the caption is dropped.
     noise: bool,
+    /// Parakeet's confidence in this caption's latest draft.
+    parakeet_conf: Option<f32>,
 }
 
 struct Shared {
@@ -144,6 +151,8 @@ struct Utt {
     speech_start: i64,
     guess: Option<String>,
     lid_started: bool,
+    /// Parakeet's confidence in its latest draft (mean token log-probability).
+    conf: Option<f32>,
     text: String,
     decoded_to: i64,
     committed: Vec<String>,
@@ -254,6 +263,8 @@ struct Ctx {
     /// The spoken language in auto mode, and a challenger with how many captions in a row named it.
     sticky: Mutex<Option<String>>,
     challenger: Mutex<Option<(String, u32)>>,
+    /// How many captions in a row confirmed `sticky`.
+    agreed: Mutex<u32>,
     speaker: voice::Speaker,
 }
 
@@ -269,12 +280,41 @@ impl Ctx {
     /// Auto mode: one caption's language check (`found`) votes for the spoken language. The
     /// language only changes after two captions in a row agree on a new one, so one misheard line
     /// (music, a loanword, Hindi transliterated into Latin letters) can't flip a whole video.
+    /// Switches the spoken language at once, on strong evidence.
+    fn switch_to(&self, found: &str) -> String {
+        let mut cur = self.sticky.lock().unwrap();
+        if cur.as_deref() != Some(found) {
+            log(format!(
+                "spoken language: {} -> {found} (Parakeet lost)",
+                cur.as_deref().unwrap_or("?")
+            ));
+            *cur = Some(found.to_string());
+            *self.agreed.lock().unwrap() = 1;
+        }
+        *self.challenger.lock().unwrap() = None;
+        found.to_string()
+    }
+
+    /// The spoken language once at least two captions in a row have agreed on it.
+    fn settled(&self) -> Option<String> {
+        (*self.agreed.lock().unwrap() >= 2)
+            .then(|| self.sticky.lock().unwrap().clone())
+            .flatten()
+    }
+
     fn vote(&self, found: &str) -> String {
         let mut cur = self.sticky.lock().unwrap();
         let mut ch = self.challenger.lock().unwrap();
+        let mut agreed = self.agreed.lock().unwrap();
         match cur.as_deref() {
-            None => *cur = Some(found.to_string()),
-            Some(c) if c == found => *ch = None,
+            None => {
+                *cur = Some(found.to_string());
+                *agreed = 1;
+            }
+            Some(c) if c == found => {
+                *ch = None;
+                *agreed += 1;
+            }
             Some(_) => {
                 let n = match ch.as_ref() {
                     Some((l, n)) if l == found => n + 1,
@@ -284,6 +324,7 @@ impl Ctx {
                     log(format!("spoken language: {} -> {found}", cur.as_deref().unwrap_or("?")));
                     *cur = Some(found.to_string());
                     *ch = None;
+                    *agreed = n;
                 } else {
                     *ch = Some((found.to_string(), n));
                 }
@@ -473,7 +514,16 @@ fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
                     .unwrap_or_else(|| "en".into())
             }
         };
-        let lang = if found_any { ctx.vote(&lang) } else { lang };
+        // Parakeet can't make sense of it and the check names a language Parakeet doesn't speak:
+        // that is a real switch (English to Hindi), so this caption already goes to Qwen3-ASR.
+        let unsure = sh.st.lock().unwrap().parakeet_conf.is_some_and(|c| c < PARAKEET_LOST);
+        let lang = if found_any && unsure && !parakeet_speaks(&lang) {
+            ctx.switch_to(&lang)
+        } else if found_any {
+            ctx.vote(&lang)
+        } else {
+            lang
+        };
         let engine = (!parakeet_speaks(&lang) && ctx.qwen.is_some()).then_some(Engine::Qwen);
         sh.set_lang(lang, engine);
     }
@@ -533,6 +583,7 @@ impl Loop<'_> {
             speech_start: start,
             guess: lang, // routing guess until the language check says otherwise
             lid_started: false,
+            conf: None,
             text: String::new(),
             decoded_to: start,
             committed: Vec::new(),
@@ -555,7 +606,12 @@ impl Loop<'_> {
         };
         let win = self.clip(u.commit_idx - ctx, end);
         let ctx_s = ctx as f32 / SR as f32;
-        let mut words: Vec<TimedWord> = p.words(win).into_iter().map(|(w, ts)| (w, ts - ctx_s)).collect();
+        let (words, conf) = p.words_conf(win);
+        if conf.is_some() {
+            u.conf = conf;
+            u.sh.st.lock().unwrap().parakeet_conf = conf;
+        }
+        let mut words: Vec<TimedWord> = words.into_iter().map(|(w, ts)| (w, ts - ctx_s)).collect();
         if ctx > 0 {
             words.retain(|w| w.1 >= -0.08);
         }
@@ -638,6 +694,16 @@ impl Loop<'_> {
             return;
         }
         u.lid_started = true;
+        // Same language as the last few captions and Parakeet is sure of what it heard: skip the
+        // check, which costs a Qwen3-ASR decode per caption (it doubled translation lag on a
+        // 4-core CPU). A switch to a language Parakeet doesn't speak makes it unsure (92% of English
+        // lines pass, 4% of Hindi ones), so the next caption is checked.
+        if let (Some(lang), Some(c)) = (self.ctx.settled(), u.conf) {
+            if c > PARAKEET_SURE && parakeet_speaks(&lang) {
+                u.sh.set_lang(lang, None);
+                return;
+            }
+        }
         let _ = jobs.send((u.sh.clone(), self.clip(u.start, u.start + secs(3.0)).to_vec()));
     }
 
@@ -819,6 +885,7 @@ fn main() -> Result<()> {
         stats: Mutex::default(),
         sticky: Mutex::default(),
         challenger: Mutex::default(),
+        agreed: Mutex::default(),
         speaker: voice::Speaker::new(&models, &home, tune.mt_threads, args.speak),
         tune,
     });
