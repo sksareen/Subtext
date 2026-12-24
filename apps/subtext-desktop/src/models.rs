@@ -54,8 +54,72 @@ impl Model {
     }
 }
 
+const NLLB_REPO: &str = "https://huggingface.co/JustFrederik/nllb-200-distilled-600M-ct2-int8/resolve/main";
+const NLLB_TOKENIZER: &str = "https://huggingface.co/facebook/nllb-200-distilled-600M/resolve/main/tokenizer.json";
+
+/// Marker in the models dir: the user picked a language only NLLB-200 translates into.
+pub const WANT_NLLB: &str = ".want-nllb";
+
+/// NLLB-200 600M (int8, about 620 MB): the optional pack for target languages Hy-MT2 lacks.
+pub fn nllb_pack() -> Vec<Model> {
+    let file = |name: &'static str, url: String| Model {
+        kind: Kind::File,
+        rel: name,
+        url,
+    };
+    vec![
+        file("nllb-600m-ct2/config.json", format!("{NLLB_REPO}/config.json")),
+        file(
+            "nllb-600m-ct2/shared_vocabulary.txt",
+            format!("{NLLB_REPO}/shared_vocabulary.txt"),
+        ),
+        file("nllb-600m-ct2/tokenizer.json", NLLB_TOKENIZER.to_string()),
+        file("nllb-600m-ct2/model.bin", format!("{NLLB_REPO}/model.bin")),
+    ]
+}
+
+pub fn nllb_present(dir: &Path) -> bool {
+    nllb_pack().iter().all(|m| m.is_present(dir))
+}
+
+/// Marker in the models dir: the user picked "Other language" as the spoken language.
+pub const WANT_OMNI: &str = ".want-omni";
+
+/// Meta's Omnilingual ASR (300M CTC, int8, about 360 MB): hears 1,600+ languages.
+pub fn omni_model() -> Model {
+    let name = "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12";
+    Model {
+        kind: Kind::Archive,
+        rel: name,
+        url: format!("{ASR_REL}/{name}.tar.bz2"),
+    }
+}
+
+/// Marker in the models dir: the user turned on "Voice like the speaker".
+pub const WANT_POCKET: &str = ".want-pocket";
+
+/// Kyutai's Pocket TTS (100M, int8, about 190 MB): English in a voice cloned from the speaker.
+pub fn pocket_model() -> Model {
+    let name = "sherpa-onnx-pocket-tts-int8-2026-01-26";
+    Model {
+        kind: Kind::Archive,
+        rel: name,
+        url: format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{name}.tar.bz2"),
+    }
+}
+
 pub fn missing(dir: &Path) -> Vec<Model> {
-    catalog().into_iter().filter(|m| !m.is_present(dir)).collect()
+    let mut all = catalog();
+    if dir.join(WANT_NLLB).exists() {
+        all.extend(nllb_pack());
+    }
+    if dir.join(WANT_OMNI).exists() {
+        all.push(omni_model());
+    }
+    if dir.join(WANT_POCKET).exists() {
+        all.push(pocket_model());
+    }
+    all.into_iter().filter(|m| !m.is_present(dir)).collect()
 }
 
 fn part_path(p: &Path) -> PathBuf {
@@ -99,17 +163,53 @@ fn download(url: &str, dest: &Path, report: impl FnMut(u8)) -> Result<(), String
         report,
     };
     let mut out = File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    io::copy(&mut src, &mut out).map_err(|e| format!("download interrupted: {e}"))?;
-    out.flush().map_err(|e| e.to_string())
+    let n = io::copy(&mut src, &mut out).map_err(|e| format!("download interrupted: {e}"))?;
+    out.flush().map_err(|e| e.to_string())?;
+    // A dropped connection can end the body early without an error: never keep a short file.
+    if let Some(t) = total.filter(|t| *t != n) {
+        return Err(format!(
+            "download incomplete ({n} of {t} bytes); it will retry next start"
+        ));
+    }
+    Ok(())
+}
+
+/// Qwen3-ASR (about 950 MB) is only for Chinese, Japanese, Korean, Hindi and other languages
+/// Parakeet doesn't speak. On a first run it downloads after captions have started.
+pub const LATER: &str = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25";
+
+/// Parakeet's languages (ISO 639-1): with one of these, or auto-detect, Qwen3-ASR can wait.
+const PARAKEET: [&str; 25] = [
+    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro",
+    "sk", "sl", "es", "sv", "ru", "uk",
+];
+
+/// True when captions can start before Qwen3-ASR is downloaded.
+pub fn can_defer(source: &str) -> bool {
+    matches!(source, "auto" | "omni") || PARAKEET.contains(&source)
+}
+
+/// True while a model that downloads after captions start is still missing.
+pub fn later_missing(dir: &Path) -> bool {
+    missing(dir).iter().any(|m| m.rel == LATER)
 }
 
 /// Downloads every missing model. `status` gets human-readable progress lines.
 pub fn ensure(dir: &Path, status: &dyn Fn(String)) -> Result<(), String> {
+    ensure_where(dir, status, |_| true)
+}
+
+/// Downloads the missing models except the ones that can wait (`LATER`).
+pub fn ensure_now(dir: &Path, status: &dyn Fn(String)) -> Result<(), String> {
+    ensure_where(dir, status, |m| m.rel != LATER)
+}
+
+fn ensure_where(dir: &Path, status: &dyn Fn(String), want: impl Fn(&Model) -> bool) -> Result<(), String> {
     // One download at a time, even if the user stops and restarts mid-download.
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let todo = missing(dir);
+    let todo: Vec<Model> = missing(dir).into_iter().filter(|m| want(m)).collect();
     let n = todo.len();
     for (i, m) in todo.iter().enumerate() {
         let label = |pct: u8| format!("Downloading models {}/{} {pct}%", i + 1, n);
@@ -150,6 +250,15 @@ pub fn ensure(dir: &Path, status: &dyn Fn(String)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qwen_can_wait_for_european_or_auto() {
+        assert!(can_defer("auto"));
+        assert!(can_defer("es"));
+        assert!(!can_defer("ja"));
+        assert!(!can_defer("hi"));
+        assert!(catalog().iter().any(|m| m.rel == LATER));
+    }
 
     #[test]
     fn missing_detects_empty_and_present() {

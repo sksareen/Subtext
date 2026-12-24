@@ -77,13 +77,24 @@ impl Parakeet {
 
     /// Words with their start times. Tokens that begin with a space start a new word.
     pub fn words(&self, samples: &[f32]) -> Vec<TimedWord> {
+        self.words_conf(samples).0
+    }
+
+    /// Like `words`, plus the mean token log-probability when there are at least 5 tokens.
+    /// Parakeet is sure of itself in its own 25 languages (English lines: median -0.10) and not in
+    /// others (Hindi: -0.61, Japanese: below -0.6).
+    pub fn words_conf(&self, samples: &[f32]) -> (Vec<TimedWord>, Option<f32>) {
         if samples.len() < SR / 10 {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let s = self.0.create_stream();
         s.accept_waveform(SR as i32, samples);
         self.0.decode(&s);
-        let Some(r) = s.get_result() else { return Vec::new() };
+        let Some(r) = s.get_result() else {
+            return (Vec::new(), None);
+        };
+        let conf =
+            (r.ys_log_probs.len() >= 5).then(|| r.ys_log_probs.iter().sum::<f32>() / r.ys_log_probs.len() as f32);
         let ts = r.timestamps.unwrap_or_default();
         let mut words: Vec<TimedWord> = Vec::new();
         for (i, tok) in r.tokens.iter().enumerate() {
@@ -94,12 +105,43 @@ impl Parakeet {
             }
         }
         words.retain(|w| !w.0.is_empty());
-        words
+        (words, conf)
     }
 }
 
 /// Qwen3-ASR 0.6B for the languages Parakeet does not speak (Chinese, Japanese, Korean, Hindi,
 /// Arabic, ...). It detects the language itself and reports it.
+/// Meta's Omnilingual ASR (CTC, 300M, int8): 1,600+ languages, no language code needed. Used when
+/// the spoken language is set to "other": languages neither Parakeet nor Qwen3-ASR covers.
+pub struct Omni(OfflineRecognizer);
+
+pub const OMNI_DIR: &str = "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12";
+
+impl Omni {
+    pub fn load(models: &Path, threads: usize) -> Result<Self> {
+        let dir = models.join(OMNI_DIR);
+        let mut config = OfflineRecognizerConfig::default();
+        let m = &mut config.model_config;
+        m.omnilingual.model = path_str(&dir.join("model.int8.onnx"))?;
+        m.tokens = path_str(&dir.join("tokens.txt"))?;
+        m.num_threads = threads as i32;
+        m.provider = Some("cpu".into());
+        OfflineRecognizer::create(&config)
+            .map(Self)
+            .ok_or_else(|| anyhow!("could not load Omnilingual ASR from {}", dir.display()))
+    }
+
+    pub fn transcribe(&self, samples: &[f32]) -> String {
+        if samples.len() < SR / 10 {
+            return String::new();
+        }
+        let s = self.0.create_stream();
+        s.accept_waveform(SR as i32, samples);
+        self.0.decode(&s);
+        s.get_result().map(|r| clean(&r.text)).unwrap_or_default()
+    }
+}
+
 pub struct Qwen3Asr(OfflineRecognizer);
 
 pub const QWEN3_DIR: &str = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25";
@@ -135,11 +177,14 @@ impl Qwen3Asr {
                 if std::env::var_os("SUBTEXT_DEBUG").is_some() {
                     eprintln!("qwen3: lang={:?} text={:?}", r.lang, r.text);
                 }
+                // The model sometimes echoes its own prompt ("…language Japanese<asr_text>ネクスト…"):
+                // the transcript is what follows the last tag.
+                let text = r.text.rsplit("<asr_text>").next().unwrap_or_default();
                 let mut lang = crate::langs::code_from_name(&r.lang);
                 if lang.is_empty() {
-                    lang = crate::langs::lang_from_text(&r.text).unwrap_or_default().to_string();
+                    lang = crate::langs::lang_from_text(text).unwrap_or_default().to_string();
                 }
-                (clean(&r.text), lang)
+                (clean(text), lang)
             }
             None => (String::new(), String::new()),
         }
@@ -256,21 +301,51 @@ impl Nllb {
 /// Hy-MT2 1.8B in its own process (`subtext-hymt`, next to this binary). llama.cpp and the
 /// ONNX Runtime inside sherpa-onnx both carry C++ standard-library template code, and linked into one
 /// binary they corrupt each other's heap, so they never share an address space.
+/// Hy-MT2 runs in the `subtext-hymt` helper process (llama.cpp and sherpa's ONNX Runtime crash in
+/// one process). If the helper dies, the next translation starts a fresh one, so one crash costs one
+/// caption, not the rest of the session.
 pub struct HyMt {
-    io: Mutex<(std::process::ChildStdin, std::io::BufReader<std::process::ChildStdout>)>,
-    _child: std::process::Child,
+    gguf: PathBuf,
+    threads: usize,
+    proc: Mutex<Option<HyProc>>,
+}
+
+struct HyProc {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Drop for HyProc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl HyMt {
     pub fn load(models: &Path, threads: usize) -> Result<Self> {
-        use std::process::{Command, Stdio};
         let gguf = models.join(HYMT_FILE);
         if !gguf.exists() {
             bail!("missing {} (run demo/live/setup.sh)", gguf.display());
         }
-        let exe = std::env::current_exe()?.with_file_name("subtext-hymt");
+        let proc = Self::spawn(&gguf, threads)?;
+        Ok(Self {
+            gguf,
+            threads,
+            proc: Mutex::new(Some(proc)),
+        })
+    }
+
+    fn spawn(gguf: &Path, threads: usize) -> Result<HyProc> {
+        use std::process::{Command, Stdio};
+        let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+            "subtext-hymt.exe"
+        } else {
+            "subtext-hymt"
+        });
         let mut child = Command::new(&exe)
-            .arg(&gguf)
+            .arg(gguf)
             .arg(threads.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -281,25 +356,46 @@ impl HyMt {
         let mut ready = String::new();
         std::io::BufRead::read_line(&mut stdout, &mut ready)?;
         if ready.trim() != "ready" {
+            let _ = child.kill();
             bail!("subtext-hymt failed to start");
         }
-        Ok(Self {
-            io: Mutex::new((stdin, stdout)),
-            _child: child,
-        })
+        Ok(HyProc { child, stdin, stdout })
+    }
+
+    fn ask(p: &mut HyProc, text: &str, target_name: &str) -> Result<serde_json::Value> {
+        use std::io::{BufRead, Write};
+        let req = serde_json::json!({"text": text, "target": target_name});
+        writeln!(p.stdin, "{req}")?;
+        p.stdin.flush()?;
+        let mut line = String::new();
+        if p.stdout.read_line(&mut line)? == 0 {
+            bail!("subtext-hymt exited");
+        }
+        Ok(serde_json::from_str(&line)?)
     }
 
     pub fn translate(&self, text: &str, target_name: &str) -> Result<String> {
-        use std::io::{BufRead, Write};
-        let mut g = self.io.lock().unwrap();
-        let req = serde_json::json!({"text": text, "target": target_name});
-        writeln!(g.0, "{req}")?;
-        g.0.flush()?;
-        let mut line = String::new();
-        if g.1.read_line(&mut line)? == 0 {
-            bail!("subtext-hymt exited");
+        let mut g = self.proc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reply = None;
+        for attempt in 0..2 {
+            if g.is_none() {
+                *g = Some(Self::spawn(&self.gguf, self.threads)?);
+            }
+            match Self::ask(g.as_mut().unwrap(), text, target_name) {
+                Ok(v) => {
+                    reply = Some(v);
+                    break;
+                }
+                Err(e) => {
+                    *g = None; // drop kills the helper; the next try starts a fresh one
+                    if attempt == 1 {
+                        return Err(e);
+                    }
+                    eprintln!("subtext-hymt failed ({e}); restarting it");
+                }
+            }
         }
-        let v: serde_json::Value = serde_json::from_str(&line)?;
+        let v = reply.expect("loop returns or sets a reply");
         match v.get("out").and_then(|o| o.as_str()) {
             Some(o) => Ok(o.to_string()),
             None => bail!(

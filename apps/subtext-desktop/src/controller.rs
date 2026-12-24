@@ -28,6 +28,10 @@ struct Shared {
     /// Bumped on every start/stop so stale pipeline threads exit.
     generation: AtomicU64,
     window_width: Mutex<f32>,
+    /// What the caption window says while there is nothing to caption yet, and whether it stays
+    /// up once captions have appeared (errors do; "listening" does not).
+    hint: Mutex<Option<(String, bool)>>,
+    captioned: AtomicBool,
 }
 
 impl Shared {
@@ -67,6 +71,8 @@ impl Controller {
             running: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             window_width: Mutex::new(window_width as f32),
+            hint: Mutex::new(None),
+            captioned: AtomicBool::new(false),
         });
         // Ticker: fades and hiding depend on time, not only on new captions.
         let (t_app, t_shared) = (app.clone(), shared.clone());
@@ -86,6 +92,24 @@ impl Controller {
         } else {
             thread::spawn(move || run_demo(app, shared, gen));
         }
+    }
+
+    /// Explains the engine's state in the caption window until the first caption shows.
+    pub fn engine_status(&self, st: &crate::engine::Status) {
+        use crate::engine::Status;
+        let hint = match st {
+            Status::Stopped => None,
+            Status::Downloading(s) if s.starts_with("Downloading") => {
+                Some((format!("Getting ready (first run only): {s}"), true))
+            }
+            Status::Downloading(s) => Some((s.clone(), true)),
+            Status::Listening => {
+                self.shared.captioned.store(false, Ordering::SeqCst);
+                Some(("Loading speech models…".into(), false))
+            }
+            Status::Error(e) => Some((format!("Subtext stopped: {e}"), true)),
+        };
+        set_hint(&self.shared, &self.app, hint);
     }
 
     pub fn set_show_original(&self, on: bool) {
@@ -166,18 +190,43 @@ fn run_feed(app: AppHandle, shared: Arc<Shared>, generation: u64, path: String) 
     while shared.generation.load(Ordering::SeqCst) == generation {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => thread::sleep(Duration::from_millis(50)),
+            Ok(0) | Err(_) => {
+                // The engine empties a feed that grew too big: start over from the top.
+                let len = reader.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
+                if reader.stream_position().map(|p| p > len).unwrap_or(false) {
+                    let _ = reader.seek(SeekFrom::Start(0));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
             Ok(_) => {
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
                     continue;
                 };
+                if let Some(st) = v["status"].as_str() {
+                    if let Some(h) = status_hint(st) {
+                        set_hint(&shared, &app, Some((h.to_string(), false)));
+                    }
+                    continue;
+                }
+                let has_text = ["original", "translation"]
+                    .iter()
+                    .any(|k| v[*k].as_str().is_some_and(|s| !s.trim().is_empty()));
+                if has_text && !shared.captioned.swap(true, Ordering::SeqCst) {
+                    emit_hint(&shared, &app); // the first caption takes the hint's place
+                }
                 let is_final = v["final"].as_bool().unwrap_or(true);
-                let original = v["original"].as_str().unwrap_or("").to_string();
+                let mut original = v["original"].as_str().unwrap_or("").to_string();
+                let mut translation = v["translation"].as_str().map(|s| s.to_string());
+                if v["speaker"].as_str() == Some("you") {
+                    // Conversation mode: the user's own (spoken-aloud) lines.
+                    original = prefix_you(original);
+                    translation = translation.map(prefix_you);
+                }
                 let caption = Caption {
                     utterance_id: v["id"].as_u64().unwrap_or(0),
                     original_committed: if is_final { original.clone() } else { String::new() },
                     original_draft: if is_final { String::new() } else { original },
-                    translation: v["translation"].as_str().map(|s| s.to_string()),
+                    translation,
                     is_final,
                     stream_time: shared.now(),
                 };
@@ -186,5 +235,56 @@ fn run_feed(app: AppHandle, shared: Arc<Shared>, generation: u64, path: String) 
                 shared.emit(&app);
             }
         }
+    }
+}
+
+fn set_hint(shared: &Shared, app: &AppHandle, hint: Option<(String, bool)>) {
+    *shared.hint.lock().unwrap() = hint;
+    emit_hint(shared, app);
+}
+
+fn emit_hint(shared: &Shared, app: &AppHandle) {
+    let shown = shared
+        .hint
+        .lock()
+        .unwrap()
+        .clone()
+        .filter(|(_, sticky)| *sticky || !shared.captioned.load(Ordering::SeqCst))
+        .map(|(text, _)| text);
+    let _ = app.emit("hint", shown);
+}
+
+/// The caption window's words for a `{"status": ...}` record from the engine.
+fn status_hint(status: &str) -> Option<&'static str> {
+    Some(match status {
+        "ready" | "hearing" => "Listening. Play anything with speech in it.",
+        "silent" => "No sound is reaching Subtext. If something is playing, allow System Audio Recording for Subtext in System Settings › Privacy & Security.",
+        _ => return None,
+    })
+}
+
+fn prefix_you(s: String) -> String {
+    if s.is_empty() {
+        s
+    } else {
+        format!("You: {s}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_hints() {
+        assert!(status_hint("silent").unwrap().contains("System Audio Recording"));
+        assert!(status_hint("ready").is_some());
+        assert_eq!(status_hint("other"), None);
+    }
+
+    #[test]
+    fn you_prefix() {
+        assert_eq!(prefix_you("hola".into()), "You: hola");
+        assert_eq!(prefix_you(String::new()), "");
     }
 }

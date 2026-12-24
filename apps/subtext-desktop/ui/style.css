@@ -17,3 +17,4 @@ body.size-l { --font-size: 36px; }
 }
 .line { white-space: pre; min-height: 1.3em; }
 .line .original { font-size: 0.65em; font-weight: 500; }
+.line.hint { white-space: normal; font-size: 0.6em; font-weight: 500; opacity: 0.8; max-width: 36em; }

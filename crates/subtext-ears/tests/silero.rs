@@ -8,6 +8,11 @@ use subtext_ears::resample::ToMono16k;
 use subtext_ears::SileroGate;
 
 fn gate() -> Option<SileroGate> {
+    // Windows ships an old onnxruntime.dll in System32 that load-dynamic would pick up (and hang on).
+    if cfg!(windows) && std::env::var_os("ORT_DYLIB_PATH").is_none() {
+        eprintln!("skipping: set ORT_DYLIB_PATH to run Silero on Windows");
+        return None;
+    }
     match SileroGate::new() {
         Ok(g) => Some(g),
         Err(e) => {

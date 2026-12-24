@@ -33,7 +33,7 @@ use anyhow::{bail, Result};
 
 use audio::{Audio, Input};
 use langs::{nllb_code, parakeet_speaks};
-use models::{LangId, Parakeet, Qwen3Asr, TimedWord, Translate};
+use models::{LangId, Omni, Parakeet, Qwen3Asr, TimedWord, Translate};
 use text::{clean, norm};
 
 pub const SR: usize = 16_000;
@@ -61,6 +61,8 @@ struct Tuning {
     hold_back_s: f32,
     ctx_s: f32,
     lid_at_s: f32,
+    /// Speech Qwen3-ASR hears before its first draft of a caption (less invents words).
+    qwen_first_s: f32,
     pad_s: f32,
     threads: usize,
     mt_threads: usize,
@@ -76,12 +78,18 @@ impl Tuning {
             hold_back_s: 1.0,
             ctx_s: 0.6,
             lid_at_s: 1.5,
+            qwen_first_s: env_f32("QWEN_FIRST_S", 0.5),
             pad_s: 0.15,
             threads: env_f32("ASR_THREADS", 4.0).max(1.0) as usize,
             mt_threads: env_f32("MT_THREADS", env_f32("ASR_THREADS", 4.0)).max(1.0) as usize,
         }
     }
 }
+
+/// Parakeet's mean token log-probability above which a line is taken as one of its own languages.
+const PARAKEET_SURE: f32 = -0.3;
+/// Below this Parakeet is out of its depth (Hindi lines: median -0.61; its own languages: -0.10).
+const PARAKEET_LOST: f32 = -0.5;
 
 fn secs(s: f32) -> i64 {
     (s * SR as f32) as i64
@@ -91,6 +99,8 @@ fn secs(s: f32) -> i64 {
 enum Engine {
     Parakeet,
     Qwen,
+    /// Omnilingual ASR: 1,600+ languages, used when the spoken language is set to "omni".
+    Omni,
 }
 
 /// The part of an utterance the translation and language-ID threads also touch.
@@ -106,6 +116,11 @@ struct UttState {
     final_engine: Option<Engine>,
     onset: Option<Instant>,
     end_wall: Option<Instant>,
+    /// The language check (Qwen3-ASR) heard no words at all: Parakeet's text is a guess at a
+    /// breath or a noise ("Yeah."), so the caption is dropped.
+    noise: bool,
+    /// Parakeet's confidence in this caption's latest draft.
+    parakeet_conf: Option<f32>,
 }
 
 struct Shared {
@@ -136,6 +151,8 @@ struct Utt {
     speech_start: i64,
     guess: Option<String>,
     lid_started: bool,
+    /// Parakeet's confidence in its latest draft (mean token log-probability).
+    conf: Option<f32>,
     text: String,
     decoded_to: i64,
     committed: Vec<String>,
@@ -149,17 +166,36 @@ type FeedState = (File, HashSet<u64>, HashMap<u64, Option<String>>);
 /// Writes caption records; never lets a late draft overwrite a final.
 struct Feed {
     inner: Mutex<FeedState>,
+    /// Added to every record as "speaker" (conversation mode marks the user's own lines).
+    tag: Option<String>,
 }
 
 impl Feed {
-    fn open(path: &Path) -> Result<Self> {
+    fn open(path: &Path, tag: Option<String>) -> Result<Self> {
         let f = OpenOptions::new().create(true).append(true).open(path)?;
+        // The feed is a live tail, not a log: keep days of captions from filling the disk. The
+        // caption window notices the shrink and reads on from the start.
+        if f.metadata().map(|m| m.len() > 20 << 20).unwrap_or(false) {
+            f.set_len(0)?;
+        }
         Ok(Self {
             inner: Mutex::new((f, HashSet::new(), HashMap::new())),
+            tag,
         })
     }
 
     /// `translation: None` keeps the last translation shown for this caption.
+    /// A state the caption window explains until captions arrive: "ready", "silent" or "hearing".
+    fn status(&self, status: &str) {
+        if self.tag.is_some() {
+            return; // the conversation-mode microphone engine leaves the explaining to the main one
+        }
+        let mut g = self.inner.lock().unwrap();
+        let _ =
+            g.0.write_all(format!("{}\n", serde_json::json!({ "status": status })).as_bytes());
+        let _ = g.0.flush();
+    }
+
     fn write(&self, sh: &Shared, original: &str, translation: Option<String>, is_final: bool) {
         let mut g = self.inner.lock().unwrap();
         let (file, finals, last) = &mut *g;
@@ -177,8 +213,13 @@ impl Feed {
             finals.insert(sh.id);
             last.remove(&sh.id);
         }
-        let rec = serde_json::json!({"id": sh.id, "original": original, "translation": translation, "final": is_final});
-        let _ = writeln!(file, "{rec}");
+        let mut rec =
+            serde_json::json!({"id": sh.id, "original": original, "translation": translation, "final": is_final});
+        if let Some(tag) = &self.tag {
+            rec["speaker"] = serde_json::Value::String(tag.clone());
+        }
+        // One write_all of one line, so two engines appending to the same feed never interleave.
+        let _ = file.write_all(format!("{rec}\n").as_bytes());
         let _ = file.flush();
         let now = Instant::now();
         let mut st = sh.st.lock().unwrap();
@@ -214,6 +255,7 @@ struct Ctx {
     fixed_source: Option<String>,
     parakeet: Option<Parakeet>,
     qwen: Option<Qwen3Asr>,
+    omni: Option<Omni>,
     lid: Option<LangId>,
     mt: Translate,
     feed: Feed,
@@ -221,6 +263,8 @@ struct Ctx {
     /// The spoken language in auto mode, and a challenger with how many captions in a row named it.
     sticky: Mutex<Option<String>>,
     challenger: Mutex<Option<(String, u32)>>,
+    /// How many captions in a row confirmed `sticky`.
+    agreed: Mutex<u32>,
     speaker: voice::Speaker,
 }
 
@@ -236,12 +280,41 @@ impl Ctx {
     /// Auto mode: one caption's language check (`found`) votes for the spoken language. The
     /// language only changes after two captions in a row agree on a new one, so one misheard line
     /// (music, a loanword, Hindi transliterated into Latin letters) can't flip a whole video.
+    /// Switches the spoken language at once, on strong evidence.
+    fn switch_to(&self, found: &str) -> String {
+        let mut cur = self.sticky.lock().unwrap();
+        if cur.as_deref() != Some(found) {
+            log(format!(
+                "spoken language: {} -> {found} (Parakeet lost)",
+                cur.as_deref().unwrap_or("?")
+            ));
+            *cur = Some(found.to_string());
+            *self.agreed.lock().unwrap() = 1;
+        }
+        *self.challenger.lock().unwrap() = None;
+        found.to_string()
+    }
+
+    /// The spoken language once at least two captions in a row have agreed on it.
+    fn settled(&self) -> Option<String> {
+        (*self.agreed.lock().unwrap() >= 2)
+            .then(|| self.sticky.lock().unwrap().clone())
+            .flatten()
+    }
+
     fn vote(&self, found: &str) -> String {
         let mut cur = self.sticky.lock().unwrap();
         let mut ch = self.challenger.lock().unwrap();
+        let mut agreed = self.agreed.lock().unwrap();
         match cur.as_deref() {
-            None => *cur = Some(found.to_string()),
-            Some(c) if c == found => *ch = None,
+            None => {
+                *cur = Some(found.to_string());
+                *agreed = 1;
+            }
+            Some(c) if c == found => {
+                *ch = None;
+                *agreed += 1;
+            }
             Some(_) => {
                 let n = match ch.as_ref() {
                     Some((l, n)) if l == found => n + 1,
@@ -251,6 +324,7 @@ impl Ctx {
                     log(format!("spoken language: {} -> {found}", cur.as_deref().unwrap_or("?")));
                     *cur = Some(found.to_string());
                     *ch = None;
+                    *agreed = n;
                 } else {
                     *ch = Some((found.to_string(), n));
                 }
@@ -347,6 +421,11 @@ impl Mt {
                     }
                 }
             }
+            if is_final && sh.st.lock().unwrap().noise {
+                log(format!("dropped {text:?}: the language check heard no words in it"));
+                ctx.feed.write(&sh, "", Some(String::new()), true);
+                continue;
+            }
             let tgt = ctx.target();
             let (lang, newest) = {
                 let st = sh.st.lock().unwrap();
@@ -376,7 +455,8 @@ impl Mt {
                 // Speak only real translations: audio already in the target language (including our
                 // own voice, if capture ever hears it) is never read out again.
                 if let Some(o) = out.as_ref().filter(|o| !original.is_empty() && **o != text) {
-                    ctx.speaker.offer(o, &tgt, |m: String| log(m));
+                    let audio = std::mem::take(&mut sh.st.lock().unwrap().final_audio);
+                    ctx.speaker.offer(o, &tgt, &audio, |m: String| log(m));
                 }
             }
         }
@@ -414,7 +494,13 @@ fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
     for (sh, samples) in jobs {
         let found = match (&ctx.lid, &ctx.qwen) {
             (Some(l), _) => l.detect(&samples),
-            (None, Some(q)) => Some(q.transcribe(&samples).1).filter(|l| !l.is_empty()),
+            (None, Some(q)) => {
+                let (text, lang) = q.transcribe(&samples);
+                if text.is_empty() {
+                    sh.st.lock().unwrap().noise = true;
+                }
+                Some(lang).filter(|l| !l.is_empty())
+            }
             _ => None,
         };
         let found_any = found.is_some();
@@ -428,7 +514,16 @@ fn lid_worker(ctx: Arc<Ctx>, jobs: mpsc::Receiver<(Arc<Shared>, Vec<f32>)>) {
                     .unwrap_or_else(|| "en".into())
             }
         };
-        let lang = if found_any { ctx.vote(&lang) } else { lang };
+        // Parakeet can't make sense of it and the check names a language Parakeet doesn't speak:
+        // that is a real switch (English to Hindi), so this caption already goes to Qwen3-ASR.
+        let unsure = sh.st.lock().unwrap().parakeet_conf.is_some_and(|c| c < PARAKEET_LOST);
+        let lang = if found_any && unsure && !parakeet_speaks(&lang) {
+            ctx.switch_to(&lang)
+        } else if found_any {
+            ctx.vote(&lang)
+        } else {
+            lang
+        };
         let engine = (!parakeet_speaks(&lang) && ctx.qwen.is_some()).then_some(Engine::Qwen);
         sh.set_lang(lang, engine);
     }
@@ -459,6 +554,7 @@ impl Loop<'_> {
         let ctx = self.ctx;
         let src = ctx.source();
         let fixed = src != "auto";
+        let omni = src == "omni";
         let lang = if fixed {
             Some(src)
         } else {
@@ -466,6 +562,7 @@ impl Loop<'_> {
         };
         let parakeet_ok = lang.as_deref().map_or(true, parakeet_speaks);
         let engine = match (&ctx.parakeet, &ctx.qwen) {
+            _ if omni && ctx.omni.is_some() => Engine::Omni,
             (Some(_), _) if parakeet_ok => Engine::Parakeet,
             (_, Some(_)) => Engine::Qwen,
             _ => Engine::Parakeet,
@@ -486,6 +583,7 @@ impl Loop<'_> {
             speech_start: start,
             guess: lang, // routing guess until the language check says otherwise
             lid_started: false,
+            conf: None,
             text: String::new(),
             decoded_to: start,
             committed: Vec::new(),
@@ -508,7 +606,12 @@ impl Loop<'_> {
         };
         let win = self.clip(u.commit_idx - ctx, end);
         let ctx_s = ctx as f32 / SR as f32;
-        let mut words: Vec<TimedWord> = p.words(win).into_iter().map(|(w, ts)| (w, ts - ctx_s)).collect();
+        let (words, conf) = p.words_conf(win);
+        if conf.is_some() {
+            u.conf = conf;
+            u.sh.st.lock().unwrap().parakeet_conf = conf;
+        }
+        let mut words: Vec<TimedWord> = words.into_iter().map(|(w, ts)| (w, ts - ctx_s)).collect();
         if ctx > 0 {
             words.retain(|w| w.1 >= -0.08);
         }
@@ -557,11 +660,34 @@ impl Loop<'_> {
         if u.sh.engine() == Engine::Parakeet && self.ctx.parakeet.is_some() {
             return self.decode_parakeet(u, end, is_final);
         }
+        if u.sh.engine() == Engine::Omni {
+            return self
+                .ctx
+                .omni
+                .as_ref()
+                .map(|o| o.transcribe(self.clip(u.start, end)))
+                .unwrap_or_default();
+        }
         let Some(w) = &self.ctx.qwen else {
             return String::new();
         };
         let (text, lang) = w.transcribe(self.clip(u.start, end));
-        if self.ctx.source() == "auto" && !lang.is_empty() {
+        // On a short gap or a breath Qwen3-ASR invents a few Chinese words ("技术了。" over Hindi,
+        // with Hindi set by hand too). A short line in another script than the known language is
+        // dropped; a real switch brings longer lines, which still count.
+        let source = self.ctx.source();
+        let known = match source.as_str() {
+            "auto" => self.ctx.settled(),
+            "omni" => None,
+            s => Some(s.to_string()),
+        };
+        if invented_line(&text, known.as_deref()) {
+            if std::env::var_os("SUBTEXT_DEBUG").is_some() {
+                log(format!("ignored {text:?}: short line in the wrong script"));
+            }
+            return String::new();
+        }
+        if source == "auto" && !lang.is_empty() {
             // Drafts follow the current language; each final casts one vote.
             let lang = if is_final {
                 self.ctx.vote(&lang)
@@ -583,6 +709,16 @@ impl Loop<'_> {
             return;
         }
         u.lid_started = true;
+        // Same language as the last few captions and Parakeet is sure of what it heard: skip the
+        // check, which costs a Qwen3-ASR decode per caption (it doubled translation lag on a
+        // 4-core CPU). A switch to a language Parakeet doesn't speak makes it unsure (92% of English
+        // lines pass, 4% of Hindi ones), so the next caption is checked.
+        if let (Some(lang), Some(c)) = (self.ctx.settled(), u.conf) {
+            if c > PARAKEET_SURE && parakeet_speaks(&lang) {
+                u.sh.set_lang(lang, None);
+                return;
+            }
+        }
         let _ = jobs.send((u.sh.clone(), self.clip(u.start, u.start + secs(3.0)).to_vec()));
     }
 
@@ -596,6 +732,23 @@ impl Loop<'_> {
     }
 }
 
+/// A short line in a script the known spoken language doesn't use: Qwen3-ASR inventing words.
+fn invented_line(text: &str, lang: Option<&str>) -> bool {
+    text.chars().filter(|c| c.is_alphanumeric()).count() < 10 && wrong_script(text, lang)
+}
+
+/// True when `text` is written in a script that `lang` does not use (Han under Hindi, say).
+fn wrong_script(text: &str, lang: Option<&str>) -> bool {
+    let (Some(lang), Some(seen)) = (lang, langs::lang_from_script(text)) else {
+        return false;
+    };
+    let same = seen == lang
+        || (lang == "ja" && seen == "zh") // kanji-only Japanese
+        || (seen == "hi" && matches!(lang, "mr" | "ne"))
+        || (seen == "ar" && matches!(lang, "fa" | "ur"));
+    !same
+}
+
 struct Args {
     input: Input,
     report: Option<PathBuf>,
@@ -605,6 +758,8 @@ struct Args {
     bench_mt: Option<PathBuf>,
     /// Read final translations aloud (also `$SUBTEXT_HOME/speak` = on).
     speak: bool,
+    /// Adds "speaker": TAG to every feed record (conversation mode: `--tag you`).
+    tag: Option<String>,
     /// Synthesize this text to say.wav and exit.
     say: Option<String>,
 }
@@ -617,6 +772,7 @@ fn parse_args() -> Result<Args> {
         source: None,
         bench_mt: None,
         speak: false,
+        tag: None,
         say: None,
     };
     let mut it = std::env::args().skip(1);
@@ -625,6 +781,8 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "--replay" => a.input = Input::Replay(val()?.into()),
             "--stdin" => a.input = Input::Stdin,
+            "--mic" => a.input = Input::Mic,
+            "--tag" => a.tag = Some(val()?),
             "--pid" => {
                 a.input = Input::Capture {
                     pid: Some(val()?.parse()?),
@@ -638,9 +796,10 @@ fn parse_args() -> Result<Args> {
             "--source" => a.source = Some(val()?),
             "-h" | "--help" => {
                 println!(
-                    "subtext-live [--replay talk.wav | --stdin | --pid N | N] [--target spa_Latn] [--source auto|en|..] [--report latency.json] [--speak]\n\n\
+                    "subtext-live [--replay talk.wav | --stdin | --mic | --pid N | N] [--target spa_Latn] [--source auto|en|..] [--report latency.json] [--speak] [--tag NAME]\n\n\
                      Captures system audio (or one process) and writes translated captions to $SUBTEXT_HOME/feed.jsonl.\n\
                      --replay plays a 16 kHz mono WAV at real-time speed to measure latency without capture.\n\
+                     --mic captions the default microphone (macOS/Windows); $SUBTEXT_ID_BASE offsets caption ids; --tag adds \"speaker\" to feed records.\n\
                      --speak reads each final translation aloud with Kokoro (on-device); --say TEXT writes say.wav and exits."
                 );
                 std::process::exit(0);
@@ -661,6 +820,13 @@ fn home_dir() -> PathBuf {
 }
 
 fn main() -> Result<()> {
+    // A panic on any worker thread (translation, language check, voice) would leave the engine
+    // half alive. Exit instead: the app restarts the engine.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        std::process::exit(101);
+    }));
     let args = parse_args()?;
     let tune = Tuning::from_env();
     let home = home_dir();
@@ -708,6 +874,12 @@ fn main() -> Result<()> {
             ))
         })
         .ok();
+    // Optional: Omnilingual ASR for the languages nothing else hears (Spoken language: Other).
+    let omni = models
+        .join(models::OMNI_DIR)
+        .exists()
+        .then(|| Omni::load(&models, tune.threads))
+        .and_then(|r| r.map_err(|e| log(format!("Omnilingual ASR unavailable ({e})"))).ok());
     if parakeet.is_none() && qwen.is_none() {
         bail!("no speech model found in {} (run demo/live/setup.sh)", models.display());
     }
@@ -726,12 +898,14 @@ fn main() -> Result<()> {
         fixed_source: args.source,
         parakeet,
         qwen,
+        omni,
         lid,
         mt,
-        feed: Feed::open(&feed_path)?,
+        feed: Feed::open(&feed_path, args.tag.clone())?,
         stats: Mutex::default(),
         sticky: Mutex::default(),
         challenger: Mutex::default(),
+        agreed: Mutex::default(),
         speaker: voice::Speaker::new(&models, &home, tune.mt_threads, args.speak),
         tune,
     });
@@ -742,6 +916,7 @@ fn main() -> Result<()> {
         "models ready in {} ms; translator says: {warm}",
         t0.elapsed().as_millis()
     ));
+    ctx.feed.status("ready");
 
     let mt = Arc::new(Mt {
         q: Mutex::default(),
@@ -770,7 +945,10 @@ fn main() -> Result<()> {
         ctx: &ctx,
         buf: Vec::new(),
         buf_start: 0,
-        next_id: 0,
+        next_id: std::env::var("SUBTEXT_ID_BASE")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0),
     };
     let t = &ctx.tune;
     let pad = secs(t.pad_s);
@@ -783,6 +961,7 @@ fn main() -> Result<()> {
     let mut draft_cost = 0.0f32; // smoothed seconds per draft decode
     let mut loud = false;
     let mut last_quiet_log: Option<Instant> = None;
+    let listening_since = Instant::now();
 
     while !stop.load(Ordering::SeqCst) {
         let Some(samples) = audio.take(Duration::from_millis(50)) else {
@@ -805,10 +984,18 @@ fn main() -> Result<()> {
         let now_idx = e.end();
 
         let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        loud |= peak > 0.01;
-        if !loud && last_quiet_log.map_or(true, |t| t.elapsed() > Duration::from_secs(15)) {
+        if !loud && peak > 0.01 {
+            loud = true;
+            ctx.feed.status("hearing");
+        }
+        // Silence right after starting is normal; say something only once it lasts.
+        if !loud
+            && listening_since.elapsed() > Duration::from_secs(5)
+            && last_quiet_log.map_or(true, |t| t.elapsed() > Duration::from_secs(15))
+        {
             last_quiet_log = Some(Instant::now());
             log("silent audio. If it never changes, allow System Audio Recording for this app in System Settings › Privacy & Security.");
+            ctx.feed.status("silent");
         }
 
         // Feed the VAD 50 ms at a time so "speech already resumed" below means the pause really was
@@ -906,10 +1093,14 @@ fn main() -> Result<()> {
             let qwen = u.sh.engine() == Engine::Qwen;
             let every = if u.text.is_empty() {
                 if qwen {
-                    1.4f32.max(t.decode_s)
+                    t.qwen_first_s.max(t.decode_s)
                 } else {
                     t.decode_s
                 }
+            } else if qwen {
+                // Qwen3-ASR re-decodes the whole caption, and on a Mac it can't keep up with drafts
+                // every 2x their cost (4 s behind on Hindi): leave the CPU to the final and translation.
+                t.decode_s.max(3.0 * draft_cost)
             } else {
                 t.decode_s.max(2.0 * draft_cost)
             };
@@ -927,7 +1118,11 @@ fn main() -> Result<()> {
                         text
                     ));
                 }
-                if !text.is_empty() && text != u.text {
+                // From under a second of audio Qwen3-ASR sometimes invents a word in another script
+                // ("过去。" over Hindi): a first draft in the wrong script waits for more audio.
+                let expected = u.sh.st.lock().unwrap().lang.clone().or_else(|| u.guess.clone());
+                let invented = qwen && u.text.is_empty() && wrong_script(&text, expected.as_deref());
+                if !text.is_empty() && text != u.text && !invented {
                     u.text = text.clone();
                     u.sh.st.lock().unwrap().text = text.clone();
                     ctx.feed.write(&u.sh, &text, None, false); // source words now, translation catches up
@@ -998,6 +1193,26 @@ fn bench_mt(models: &Path, path: &Path, tgt: &str, threads: usize) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wrong_script_drafts() {
+        use super::wrong_script;
+        assert!(wrong_script("过去。", Some("hi")));
+        assert!(!wrong_script("नमस्ते", Some("hi")));
+        assert!(!wrong_script("日本", Some("ja")));
+        assert!(!wrong_script("hello", Some("hi")));
+        assert!(!wrong_script("过去。", None));
+    }
+
+    #[test]
+    fn invented_lines() {
+        use super::invented_line;
+        assert!(invented_line("技术了。", Some("hi")));
+        assert!(invented_line("技术呢，就来嗯。", Some("en")));
+        assert!(!invented_line("技术了。", None));
+        assert!(!invented_line("技术了。", Some("zh")));
+        assert!(!invented_line("我们今天要讨论的是一个非常重要的技术问题。", Some("en")));
+    }
+
     use super::pct;
 
     #[test]

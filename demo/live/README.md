@@ -29,7 +29,7 @@ The first run asks for **Screen & System Audio Recording** permission for Termin
 Pick languages from the **Subtext** menu bar icon:
 
 - **Translate to**: English, Spanish (default), Hindi, French, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic, Russian, Turkish.
-- **Spoken language**: Auto-detect (default) or a fixed language. Auto-detect lets you caption any of about 40 languages into any target, e.g. a Spanish show into English. When the speech is already in the target language it is shown as is.
+- **Spoken language**: Auto-detect (default) or a fixed language. Auto-detect lets you caption any of about 40 languages into any target, e.g. a Spanish show into English. "Other language" hears 1,600+ more (Omnilingual ASR, downloaded on first pick). When the speech is already in the target language it is shown as is.
 
 - **Speak translations**: reads each final translation aloud. macOS voices by default; `SUBTEXT_VOICE=kokoro` uses Kokoro 82M (English and Chinese; `setup.sh` downloads it when set). `./run.sh --speak`, or `echo on > ~/.subtext/speak`, does the same without the menu.
 
@@ -57,6 +57,15 @@ Changes apply from the next caption. `./run.sh <pid>` captions a single app.
   installed, since Hy-MT2 on a CPU alone takes seconds per sentence (cloud replay: 14 s to first translation).
 
 State lives in `~/.subtext` (`SUBTEXT_HOME`), models in `~/.subtext/models` (`SUBTEXT_MODELS`).
+
+## Conversation mode
+
+Two engines can share one feed. The default one captions system audio (the other person). A second one,
+`subtext-live --mic --target eng_Latn --speak --tag you`, translates your microphone into their language and
+speaks it. Give it `SUBTEXT_ID_BASE=1000000000` and the same `SUBTEXT_FEED` so caption ids do not clash;
+records from `--tag you` carry `"speaker":"you"` and the overlay prefixes them with "You: ". `--mic` works on
+macOS and Windows only. The menu bar app starts both from **Conversation mode** and **Their language**. Use
+headphones, or your own spoken translation is captured back by the system-audio engine.
 
 ## Latency
 

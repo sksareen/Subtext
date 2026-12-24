@@ -3,11 +3,25 @@
 const ALPHA = { committed: 1, draft: 0.55, original: 0.7 };
 const pill = document.getElementById("pill");
 
+// While nothing is captioned yet, the window says what Subtext is doing (downloading, listening,
+// no sound reaching it) instead of staying blank.
+let hint = null;
+let lastFrame = null;
+
 function render(frame) {
+  lastFrame = frame;
   const lines = (frame && frame.lines) || [];
   if (lines.length === 0) {
-    pill.hidden = true;
-    pill.replaceChildren();
+    if (hint) {
+      const el = document.createElement("div");
+      el.className = "line hint";
+      el.textContent = hint;
+      pill.hidden = false;
+      pill.replaceChildren(el);
+    } else {
+      pill.hidden = true;
+      pill.replaceChildren();
+    }
     return;
   }
   pill.hidden = false;
@@ -30,6 +44,10 @@ function render(frame) {
 
 const { listen } = window.__TAURI__.event;
 listen("frame", (e) => render(e.payload));
+listen("hint", (e) => {
+  hint = e.payload || null;
+  render(lastFrame);
+});
 listen("size", (e) => {
   document.body.className = "size-" + e.payload;
 });

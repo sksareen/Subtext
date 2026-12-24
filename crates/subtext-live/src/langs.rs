@@ -50,6 +50,8 @@ const NLLB: &[(&str, &str)] = &[
     ("mt", "mlt_Latn"),
     ("sk", "slk_Latn"),
     ("sl", "slv_Latn"),
+    ("km", "khm_Khmr"),
+    ("my", "mya_Mymr"),
 ];
 
 /// Languages Parakeet TDT 0.6B v3 transcribes. Everything else goes to Whisper.
@@ -312,6 +314,14 @@ pub fn parakeet_speaks(whisper: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_hymt_language_is_a_target() {
+        for code in super::HYMT {
+            let nllb = super::nllb_code(code).unwrap_or_else(|| panic!("{code} has no NLLB code"));
+            assert!(super::hymt_target(nllb).is_some(), "{code} has no Hy-MT2 name");
+        }
+    }
+
     #[test]
     fn text_lang() {
         use super::lang_from_text;

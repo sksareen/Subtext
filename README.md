@@ -15,32 +15,37 @@ It works with Zoom, YouTube, Twitch, games, or a show in a browser. It taps syst
 - Captions appear as people speak. Words show up first, and the translation replaces them as soon as it is ready.
 - Pick the target language from the menu bar icon. Spoken language can be auto-detected or pinned.
 - Turn on **Speak translations** and each translated line is read aloud too, by an on-device voice.
+- Turn on **Conversation mode** and your own microphone is translated into the other person's language (pick it under **Their language**) and spoken aloud, while their audio keeps being captioned for you. Your lines show as "You: ...".
 - Everything runs on your machine. No account, no API key, no time cap.
 
 ## How it compares
 
-Other tools do this well in their own lanes. This is where they differ.
+| | Subtext | Gemini Live Translate | Apple Live Translation | Windows Live Captions | Chrome Live Translate |
+| --- | --- | --- | --- | --- | --- |
+| Any app's audio on a desktop | **Yes** | No | No | Yes (Copilot+ PCs) | Chrome tabs |
+| On-device, offline | **Yes** | No, cloud | Yes | Yes | No |
+| First words on screen | **524 ms** p50 (measured) | "under 2 s" | not published | not published | not published |
+| Translates into | **202 languages** | 70+ | 11 | English | 100+ |
+| Hears | **1,600+ languages** (about 40 auto-detected) | 70+ | 11 | 44 | Live Caption languages |
+| Spoken translation | Yes; English can sound like the speaker (experimental) | Yes, in the speaker's voice | Yes, AirPods | No | No |
+| Two-way conversation | Yes | One direction per session | Yes | No | No |
+| Price | **Free, no caps** | Paid plans for Meet | Apple devices | Copilot+ PCs | Free |
+| Open source | **Yes** | No | No | No | No |
 
-| | Subtext | Gemini 4 Live Translate | Pixel Live Translate | Apple Live Translation |
-| --- | --- | --- | --- | --- |
-| Runs | On-device | Cloud | On-device | On-device |
-| Where | Any app on a Mac | Phone app, Google Meet, glasses | Phone calls on Pixel 10+ | FaceTime, Phone, Messages, AirPods |
-| Languages | See below | 70+ | Not compared here | Mac FaceTime: 5 |
-| Output | Captions, optionally spoken | Spoken | Spoken | Spoken |
-| Two-way conversation | No | Yes | Yes | Yes |
-| Cost | Free | Meet needs Google AI Pro or Ultra | Pixel 10+ | Apple devices |
-| Open source | Yes | No | No | No |
-
-The others win on two-way conversation and language count, and their voices are more polished. Subtext is the only one here that captions any app on a desktop, offline, with no time caps. Comparison source: our own research doc from December 2026. Check vendor pages for current details.
+Full scorecard, with Pixel, open-source tools, accuracy numbers, sources and where we are still behind:
+[docs/scorecard.md](docs/scorecard.md).
 
 ## Install
 
-Download the `.dmg` from [GitHub Releases](https://github.com/sksareen/subtext/releases). The one-download build is in progress and may not be published yet.
+1. Download `Subtext.dmg` from [GitHub Releases](https://github.com/sksareen/subtext/releases) and drag Subtext to Applications. Needs macOS 14.4 or later on Apple silicon.
+2. The build isn't notarized yet, so the first time, right-click Subtext in Applications and choose **Open** (or run `xattr -dr com.apple.quarantine /Applications/Subtext.app`).
+3. Click the menu bar icon and choose **Start captions**. The first start downloads about 1.7 GB of models, with progress in the caption window; captions start when that's done. Chinese, Japanese, Korean and Hindi need one more download (about 950 MB) that runs in the background.
+4. macOS asks to let Subtext record system audio. Allow it. If you said no, the caption window tells you where to turn it back on.
 
 From source, you need macOS 14.4 or later, Apple Silicon, and Rust:
 
 ```sh
-demo/live/setup.sh   # once: downloads models (about 2 GB) and builds release binaries
+demo/live/setup.sh   # once: downloads models (about 2.7 GB) and builds release binaries
 demo/live/run.sh     # run from Terminal.app; Ctrl+C stops it
 demo/live/run.sh --speak   # same, and read each translation aloud
 ```
@@ -63,7 +68,7 @@ system audio --> Silero VAD --> Parakeet TDT 0.6B v3 --+--> Hy-MT2 1.8B --> capt
 - Translation runs in a small helper, `crates/subtext-hymt`. llama.cpp and ONNX Runtime crash when linked into one binary, so they live in separate processes.
 - While someone speaks, Subtext decodes every 0.4 s and shows a draft. Words that two decodes in a row agree on are locked (LocalAgreement-2). At the first 0.35 s pause, the caption is committed.
 - Speech models run on sherpa-onnx. Parakeet covers 25 European languages. Everything else goes to Qwen3-ASR.
-- Spoken output uses the macOS system voices (every target language, nothing to download), or Kokoro 82M, an open model, for English and Chinese with `SUBTEXT_VOICE=kokoro`. The system tap leaves Subtext's own process out, so the voice is never captioned again.
+- Spoken output uses the macOS system voices (every target language, nothing to download), or Kokoro 82M, an open model, for English and Chinese with `SUBTEXT_VOICE=kokoro`. **Voice like the speaker** (menu bar, English only, experimental) reads English in a voice cloned from the person talking, with Kyutai's Pocket TTS (100M, a one-time 190 MB download; weights CC-BY-4.0). The system tap leaves Subtext's own process out, so the voice is never captioned again.
 - Hy-MT2 beat NLLB-200 overall in our translation bake-off (chrF 59.19 vs 58.28, 360 FLEURS sentence pairs). NLLB is better into Hindi, so it stays as an option there.
 
 More detail: [demo/live/README.md](demo/live/README.md), [docs/speech-bakeoff.md](docs/speech-bakeoff.md), [docs/translate-bakeoff.md](docs/translate-bakeoff.md).
@@ -88,8 +93,8 @@ target/release/subtext-live --replay talk.wav --source en --report latency.json
 
 ## Languages
 
-- Translate to: English, Spanish (default), Hindi, French, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic, Russian, Turkish.
-- Speech in: Auto-detect covers about 40 languages. Parakeet handles 25 European languages. Qwen3-ASR handles Chinese, Japanese, Korean, Hindi and others.
+- Translate to: 202 languages. 32 are built in through Hy-MT2 (English, Spanish, French, German, Portuguese, Italian, Hindi, Chinese, Japanese, Korean, Arabic, Russian, Turkish, Vietnamese, Thai, Indonesian and more). Picking any of the other 170 downloads NLLB-200 once (about 620 MB).
+- Speech in: Auto-detect covers about 40 languages. Parakeet handles 25 European languages. Qwen3-ASR handles Chinese, Japanese, Korean, Hindi and others. For anything else, pick Spoken language › Other language: Meta's Omnilingual ASR (a one-time 360 MB download) hears 1,600+ languages, without punctuation, and translates into the 32 built-in targets.
 - If the speech is already in the target language, it is shown as is.
 
 Known limits:

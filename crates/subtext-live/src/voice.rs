@@ -7,6 +7,11 @@
 //!   sherpa-onnx 2.x phonemizes only from lexicons, and Kokoro ships English and Chinese ones, so
 //!   those are its languages. `SUBTEXT_VOICE=kokoro` picks it on macOS; elsewhere it is the only voice.
 //!
+//! - Pocket TTS (Kyutai, 100M, int8, sherpa-onnx): English in a voice cloned from the person
+//!   being translated. Each caption's own audio is the reference, so the voice follows whoever is
+//!   speaking. Used for English when its model is present and `SUBTEXT_VOICE=clone` or
+//!   `$SUBTEXT_HOME/voice` says `clone` (the menu bar writes it).
+//!
 //! Spoken output is on when `--speak` is passed or `$SUBTEXT_HOME/speak` says `on` (the menu bar
 //! toggle writes it; it is re-read for every caption). The speaker thread reads finals in order and
 //! speeds up when it falls behind, so the voice never drifts far from the captions.
@@ -28,6 +33,11 @@ use anyhow::{anyhow, bail, Result};
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsModelConfig};
 
 pub const KOKORO_DIR: &str = "kokoro-int8-multi-lang-v1_0";
+pub const POCKET_DIR: &str = "sherpa-onnx-pocket-tts-int8-2026-01-26";
+
+/// Shortest and longest stretch of the speaker's audio used as the voice reference.
+const REF_MIN_S: f32 = 2.0;
+const REF_MAX_S: f32 = 8.0;
 
 /// NLLB target code -> (Kokoro lexicon language, speaker id).
 fn kokoro_voice(nllb: &str) -> Option<(&'static str, i32)> {
@@ -122,10 +132,70 @@ impl Kokoro {
     }
 }
 
+/// Pocket TTS: English, in the voice of a reference recording.
+struct Pocket(OfflineTts);
+
+impl Pocket {
+    fn load(models: &Path, threads: usize) -> Result<Self> {
+        let d = models.join(POCKET_DIR);
+        if !d.join("lm_main.int8.onnx").exists() {
+            bail!("missing {}", d.display());
+        }
+        let mut model = OfflineTtsModelConfig {
+            num_threads: threads as i32,
+            provider: Some("cpu".into()),
+            ..Default::default()
+        };
+        let m = &mut model.pocket;
+        m.lm_flow = p(&d, "lm_flow.int8.onnx");
+        m.lm_main = p(&d, "lm_main.int8.onnx");
+        m.encoder = p(&d, "encoder.onnx");
+        m.decoder = p(&d, "decoder.int8.onnx");
+        m.text_conditioner = p(&d, "text_conditioner.onnx");
+        m.vocab_json = p(&d, "vocab.json");
+        m.token_scores_json = p(&d, "token_scores.json");
+        let config = OfflineTtsConfig {
+            model,
+            ..Default::default()
+        };
+        OfflineTts::create(&config)
+            .map(Self)
+            .ok_or_else(|| anyhow!("could not load Pocket TTS"))
+    }
+
+    /// `reference` is 16 kHz mono audio of the voice to sound like.
+    fn say(&self, text: &str, reference: &[f32], speed: f32) -> Result<Speech> {
+        let cfg = GenerationConfig {
+            reference_audio: Some(reference.to_vec()),
+            reference_sample_rate: 16_000,
+            speed,
+            ..Default::default()
+        };
+        let audio = self
+            .0
+            .generate_with_config(text, &cfg, None::<fn(&[f32], f32) -> bool>)
+            .ok_or_else(|| anyhow!("Pocket TTS produced no audio"))?;
+        Ok(Speech {
+            samples: audio.samples().to_vec(),
+            sample_rate: self.0.sample_rate() as u32,
+        })
+    }
+}
+
+/// True when the voice should sound like the speaker (English targets, model present).
+fn clone_wanted(home: Option<&Path>) -> bool {
+    if let Ok(v) = std::env::var("SUBTEXT_VOICE") {
+        return v == "clone";
+    }
+    home.and_then(|h| std::fs::read_to_string(h.join("voice")).ok())
+        .is_some_and(|s| s.trim() == "clone")
+}
+
 /// The local voices, picked per language.
 pub struct Voice {
     kokoro: Option<Kokoro>,
     prefer_kokoro: bool,
+    pocket: Option<Pocket>,
 }
 
 impl Voice {
@@ -133,17 +203,38 @@ impl Voice {
         let choice = std::env::var("SUBTEXT_VOICE").unwrap_or_default();
         let kokoro = Kokoro::load(models, threads);
         let prefer_kokoro = choice == "kokoro" || (choice != "system" && !system::AVAILABLE);
+        // Loaded whenever present: the menu can switch to it without a restart.
+        let pocket = Pocket::load(models, threads).ok();
         match kokoro {
             Ok(k) => Ok(Self {
                 kokoro: Some(k),
                 prefer_kokoro,
+                pocket,
             }),
-            Err(_) if system::AVAILABLE => Ok(Self {
+            Err(_) if system::AVAILABLE || pocket.is_some() => Ok(Self {
                 kokoro: None,
                 prefer_kokoro: false,
+                pocket,
             }),
             Err(e) => Err(e),
         }
+    }
+
+    /// Like `say`, but English comes out in the voice of `reference` (16 kHz) when cloning is on.
+    pub fn say_like(
+        &self,
+        text: &str,
+        nllb: &str,
+        speed: f32,
+        reference: &[f32],
+        home: Option<&Path>,
+    ) -> Result<Speech> {
+        if let Some(pk) = &self.pocket {
+            if nllb == "eng_Latn" && reference.len() as f32 >= REF_MIN_S * 16_000.0 && clone_wanted(home) {
+                return pk.say(text, reference, speed);
+            }
+        }
+        self.say(text, nllb, speed)
     }
 
     /// Synthesizes `text` in a voice for `nllb` (a target code). Speed 1.0 is natural; captions
@@ -163,6 +254,46 @@ impl Voice {
         }
         bail!("no local voice for {nllb}")
     }
+}
+
+/// System voice locale for a target (macOS `say` locale prefix) and the natural voices to prefer.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub fn system_locale(nllb: &str) -> Option<(&'static str, &'static [&'static str])> {
+    Some(match nllb {
+        "eng_Latn" => ("en_US", &["Samantha", "Alex"][..]),
+        "spa_Latn" => ("es_", &["Monica", "Paulina"][..]),
+        "fra_Latn" => ("fr_", &["Thomas", "Amélie"][..]),
+        "deu_Latn" => ("de_", &["Anna"][..]),
+        "ita_Latn" => ("it_", &["Alice"][..]),
+        "por_Latn" => ("pt_", &["Luciana", "Joana"][..]),
+        "jpn_Jpan" => ("ja_", &["Kyoko"][..]),
+        "kor_Hang" => ("ko_", &["Yuna"][..]),
+        "zho_Hans" => ("zh_CN", &["Tingting", "Ting-Ting"][..]),
+        "arb_Arab" => ("ar_", &["Majed", "Maged"][..]),
+        "rus_Cyrl" => ("ru_", &["Milena"][..]),
+        "tur_Latn" => ("tr_", &["Yelda"][..]),
+        "hin_Deva" => ("hi_", &["Lekha"][..]),
+        "nld_Latn" => ("nl_", &["Xander", "Ellen"][..]),
+        "pol_Latn" => ("pl_", &["Zosia"][..]),
+        "ukr_Cyrl" => ("uk_", &["Lesya"][..]),
+        "vie_Latn" => ("vi_", &["Linh"][..]),
+        "ind_Latn" => ("id_", &["Damayanti"][..]),
+        "tha_Thai" => ("th_", &["Kanya"][..]),
+        "heb_Hebr" => ("he_", &["Carmit"][..]),
+        "ces_Latn" => ("cs_", &["Zuzana"][..]),
+        "zsm_Latn" => ("ms_", &["Amira"][..]),
+        "ben_Beng" => ("bn_", &["Piya"][..]),
+        "tam_Taml" => ("ta_", &["Vani"][..]),
+        "tel_Telu" => ("te_", &["Geeta"][..]),
+        "mar_Deva" => ("mr_", &[][..]),
+        "guj_Gujr" => ("gu_", &[][..]),
+        "urd_Arab" => ("ur_", &[][..]),
+        "pes_Arab" => ("fa_", &[][..]),
+        "tgl_Latn" => ("fil_", &[][..]),
+        "khm_Khmr" => ("km_", &[][..]),
+        "mya_Mymr" => ("my_", &[][..]),
+        _ => return None,
+    })
 }
 
 // ------------------------------------------------------------------ macOS system voices
@@ -198,24 +329,7 @@ mod system {
         })
     }
 
-    pub fn locale(nllb: &str) -> Option<(&'static str, &'static [&'static str])> {
-        Some(match nllb {
-            "eng_Latn" => ("en_US", &["Samantha", "Alex"][..]),
-            "spa_Latn" => ("es_", &["Monica", "Paulina"][..]),
-            "fra_Latn" => ("fr_", &["Thomas", "Amélie"][..]),
-            "deu_Latn" => ("de_", &["Anna"][..]),
-            "ita_Latn" => ("it_", &["Alice"][..]),
-            "por_Latn" => ("pt_", &["Luciana", "Joana"][..]),
-            "jpn_Jpan" => ("ja_", &["Kyoko"][..]),
-            "kor_Hang" => ("ko_", &["Yuna"][..]),
-            "zho_Hans" => ("zh_CN", &["Tingting", "Ting-Ting"][..]),
-            "arb_Arab" => ("ar_", &["Majed", "Maged"][..]),
-            "rus_Cyrl" => ("ru_", &["Milena"][..]),
-            "tur_Latn" => ("tr_", &["Yelda"][..]),
-            "hin_Deva" => ("hi_", &["Lekha"][..]),
-            _ => return None,
-        })
-    }
+    pub use super::system_locale as locale;
 
     /// The installed voice for a language: a known natural voice first, then any with the locale.
     fn pick(nllb: &str) -> Option<String> {
@@ -256,7 +370,64 @@ mod system {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+// ------------------------------------------------------------------ Windows system voices
+
+/// Windows: the installed SAPI voices (System.Speech), through PowerShell.
+#[cfg(target_os = "windows")]
+mod system {
+    use std::process::Command;
+
+    use anyhow::{bail, Context, Result};
+
+    use super::Speech;
+
+    pub const AVAILABLE: bool = true;
+    pub use super::system_locale as locale;
+
+    const SCRIPT: &str = r#"
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$want = $env:SUBTEXT_SAY_LANG
+$v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $want } | Select-Object -First 1
+if (-not $v) { exit 3 }
+$s.SelectVoice($v.VoiceInfo.Name)
+$s.Rate = [int]$env:SUBTEXT_SAY_RATE
+$s.SetOutputToWaveFile($env:SUBTEXT_SAY_OUT)
+$s.Speak($env:SUBTEXT_SAY_TEXT)
+$s.Dispose()
+"#;
+
+    pub fn say(text: &str, nllb: &str, speed: f32) -> Result<Speech> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let Some((loc, _)) = locale(nllb) else {
+            bail!("no Windows voice for {nllb}");
+        };
+        let lang = loc.split('_').next().unwrap_or(loc);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("subtext-say-{}-{n}.wav", std::process::id()));
+        // SAPI rate runs -10..10; 0 is natural.
+        let rate = (((speed - 1.0) * 10.0).round() as i32).clamp(-10, 10);
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("SUBTEXT_SAY_LANG", lang)
+            .env("SUBTEXT_SAY_RATE", rate.to_string())
+            .env("SUBTEXT_SAY_OUT", &path)
+            .env("SUBTEXT_SAY_TEXT", text)
+            .status()
+            .context("run powershell")?;
+        if status.code() == Some(3) {
+            bail!("no Windows voice installed for {lang} (Settings > Time & language > Speech)");
+        }
+        if !status.success() {
+            bail!("Windows speech failed with {status}");
+        }
+        let speech = super::read_wav(&path);
+        let _ = std::fs::remove_file(&path);
+        speech
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod system {
     use anyhow::{bail, Result};
 
@@ -273,7 +444,7 @@ mod system {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 fn read_wav(path: &Path) -> Result<Speech> {
     let mut r = hound::WavReader::open(path)?;
     let spec = r.spec();
@@ -311,8 +482,11 @@ pub struct Speaker {
     threads: usize,
     /// `$SUBTEXT_HOME/speak`: "on" turns the voice on.
     switch: PathBuf,
+    home: PathBuf,
     forced: bool,
-    tx: Mutex<Option<Sender<(String, String)>>>,
+    tx: Mutex<Option<Sender<Line>>>,
+    /// The speaker's most recent audio long enough to clone a voice from (16 kHz).
+    reference: Mutex<Vec<f32>>,
     /// Milliseconds since `epoch()` until which our own voice is playing.
     busy_until: Arc<AtomicU64>,
     /// Mute capture while speaking.
@@ -330,8 +504,10 @@ impl Speaker {
             models: models.to_path_buf(),
             threads,
             switch: home.join("speak"),
+            home: home.to_path_buf(),
             forced,
             tx: Mutex::new(None),
+            reference: Mutex::default(),
             busy_until: Arc::new(AtomicU64::new(0)),
             gate,
         }
@@ -350,10 +526,19 @@ impl Speaker {
     }
 
     /// Queues a final translation to be read aloud, if the voice is on and speaks `nllb`.
-    pub fn offer(&self, text: &str, nllb: &str, log: fn(String)) {
+    /// `audio` is the caption's own speech (16 kHz): the voice to sound like, when cloning is on.
+    pub fn offer(&self, text: &str, nllb: &str, audio: &[f32], log: fn(String)) {
         if text.trim().is_empty() || !can_speak(nllb) || !self.enabled() {
             return;
         }
+        let reference = {
+            let mut r = self.reference.lock().unwrap();
+            if audio.len() as f32 >= REF_MIN_S * 16_000.0 {
+                let keep = (REF_MAX_S * 16_000.0) as usize;
+                *r = audio[audio.len().saturating_sub(keep)..].to_vec();
+            }
+            r.clone()
+        };
         let mut tx = self.tx.lock().unwrap();
         if tx.is_none() {
             let voice = match Voice::load(&self.models, self.threads) {
@@ -365,14 +550,25 @@ impl Speaker {
             };
             let (t, rx) = mpsc::channel();
             let busy = self.busy_until.clone();
-            thread::spawn(move || speak_loop(voice, rx, busy, log));
+            let home = self.home.clone();
+            thread::spawn(move || speak_loop(voice, rx, busy, home, log));
             *tx = Some(t);
         }
-        let _ = tx.as_ref().unwrap().send((text.to_string(), nllb.to_string()));
+        let _ = tx.as_ref().unwrap().send(Line {
+            text: text.to_string(),
+            nllb: nllb.to_string(),
+            reference,
+        });
     }
 }
 
-fn speak_loop(voice: Voice, rx: Receiver<(String, String)>, busy: Arc<AtomicU64>, log: fn(String)) {
+struct Line {
+    text: String,
+    nllb: String,
+    reference: Vec<f32>,
+}
+
+fn speak_loop(voice: Voice, rx: Receiver<Line>, busy: Arc<AtomicU64>, home: PathBuf, log: fn(String)) {
     let player = match play::Player::open() {
         Ok(p) => Some(p),
         Err(e) => {
@@ -393,12 +589,12 @@ fn speak_loop(voice: Voice, rx: Receiver<(String, String)>, busy: Arc<AtomicU64>
         if skipped > 0 {
             log(format!("voice skipped {skipped} older line(s) to keep up"));
         }
-        let (text, nllb) = line;
+        let Line { text, nllb, reference } = line;
         // One steady pace, a little faster only when the voice is clearly behind.
         let behind = busy.load(Ordering::Relaxed).saturating_sub(now_ms()) as f32 / 1000.0;
         let speed = if behind > 2.0 { 1.2 } else { 1.0 };
         let t = Instant::now();
-        let speech = match voice.say(&text, &nllb, speed).map(trim) {
+        let speech = match voice.say_like(&text, &nllb, speed, &reference, Some(&home)).map(trim) {
             Ok(s) => s,
             Err(e) => {
                 log(format!("voice failed: {e}"));
@@ -564,11 +760,19 @@ pub fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
 /// Debug: `subtext-live --say "text" --target spa_Latn` writes say.wav (24 kHz) and the time taken.
 pub fn say_to_wav(models: &Path, text: &str, nllb: &str, out: &Path, threads: usize) -> Result<()> {
     let voice = Voice::load(models, threads)?;
+    // SUBTEXT_VOICE_REF=speaker.wav (with SUBTEXT_VOICE=clone) speaks in that voice.
+    let reference = match std::env::var("SUBTEXT_VOICE_REF") {
+        Ok(path) => {
+            let r = read_wav(Path::new(&path))?;
+            resample(&r.samples, r.sample_rate, 16_000)
+        }
+        Err(_) => Vec::new(),
+    };
     let t = Instant::now();
-    let _ = voice.say("Hi.", nllb, 1.0)?; // load the voice before timing
+    let _ = voice.say_like("Hi.", nllb, 1.0, &reference, None)?; // load the voice before timing
     let load_ms = t.elapsed().as_millis();
     let t = Instant::now();
-    let s = voice.say(text, nllb, 1.0)?;
+    let s = voice.say_like(text, nllb, 1.0, &reference, None)?;
     let ms = t.elapsed().as_millis();
     let spec = hound::WavSpec {
         channels: 1,
@@ -598,7 +802,10 @@ mod tests {
     fn voices() {
         assert!(can_speak("eng_Latn"));
         assert!(can_speak("zho_Hans"));
-        assert_eq!(can_speak("kor_Hang"), cfg!(target_os = "macos"));
+        assert_eq!(
+            can_speak("kor_Hang"),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
         assert_eq!(kokoro_voice("zho_Hans"), Some(("zh", 47)));
     }
 
